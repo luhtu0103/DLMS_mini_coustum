@@ -661,7 +661,7 @@ void setup() {
   inR.gain_db = 0.0f; inR.gain_linear = 1.0f; inR.is_mute = false; inR.peq_freq = 1000.0f; inR.peq_gain = 0.0f;
   calcBiquadPEQ(&inL.peq, inL.peq_freq, inL.peq_gain, 1.0f);
   calcBiquadPEQ(&inR.peq, inR.peq_freq, inR.peq_gain, 1.0f);
-
+  preferences.begin("dlms_v11", false); preferences.end();
   loadFromNVS();
   
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
