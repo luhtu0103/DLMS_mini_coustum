@@ -109,6 +109,7 @@
                         onDisconnected
                     );
                     bleNativeConnected = true;
+                    if (bleDevice && bleDevice.mtu) showToast('ℹ️ MTU BLE: ' + bleDevice.mtu + ' byte');
                 } else {
                     let device = bleDevice;
                     if (!device) {
@@ -476,6 +477,18 @@
 
         function renderOscilloscope() {
             if (!oscOutCtx || !oscOutCanvas) return;
+            // Self-healing: ukur ulang kanvas bila ukurannya berubah / baru terlihat
+            // (di Android WebView kanvas bisa berukuran 0 saat init).
+            const rect = oscOutCanvas.getBoundingClientRect();
+            if (rect.width && rect.height) {
+                const dpr = window.devicePixelRatio || 1;
+                const wantW = Math.round(rect.width * dpr), wantH = Math.round(rect.height * dpr);
+                if (oscOutCanvas.width !== wantW || oscOutCanvas.height !== wantH) {
+                    oscOutCanvas.width = wantW;
+                    oscOutCanvas.height = wantH;
+                    oscOutCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                }
+            }
             drawOscOutFrame();
             oscOutFrame = requestAnimationFrame(renderOscilloscope);
         }
@@ -1677,21 +1690,4 @@ function showToast(msg) {
 
       const isNativeCapacitor = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
       if ('serviceWorker' in navigator && !isNativeCapacitor) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
-            .then(reg => { reg.update().catch(() => {}); console.log('✅ Service Worker terdaftar / diperbarui'); })
-            .catch(err => console.log('❌ Gagal daftar SW:', err));
-        });
-      }
-
-    // === RTA PAGE VARIABLES ===
-    let rtaAudioContext, rtaAnalyser, rtaMicrophone, rtaFrequencyDataArray, rtaTimeDataArray, rtaStream;
-    let rtaActive = false;
-    let rtaSmoothing = 0.8;
-    let rtaSensitivity = 5; // 1 = less sensitive, 10 = more sensitive
-    let rtaPeakHold = new Array(16).fill(0);
-    let rtaPageActive = false;
-
-    // 16 band logaritmik dari frekuensi aktual, bukan indeks FFT yang diasumsikan.
-    // Batas bin dihitung ulang dari sample rate dan ukuran FFT perangkat.
-    functi
+        window.addEventListener('loa
