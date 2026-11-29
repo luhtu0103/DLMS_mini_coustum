@@ -92,6 +92,11 @@ int fft_sample_count = 0;
 // --- Diagnostik I2S input (dicetak tiap detik di loop) ---
 volatile int g_rxPeakL = 0, g_rxPeakR = 0, g_rxLastBytes = 0, g_rxLastErr = 0;
 volatile uint32_t g_rxFrames = 0, g_rxErrCount = 0;
+volatile int32_t g_rxRawMin = 0, g_rxRawMax = 0;
+volatile uint32_t g_rxRawNonzero = 0;
+volatile int32_t g_rxRaw0 = 0, g_rxRaw1 = 0, g_rxRaw2 = 0, g_rxRaw3 = 0;
+// Split-slot diagnostics: peak magnitude of signed upper/lower 16-bit halves, even/odd I2S slots.
+volatile int g_rxHiPeakEven = 0, g_rxHiPeakOdd = 0, g_rxLoPeakEven = 0, g_rxLoPeakOdd = 0;
 
 // ==========================================
 // FUNGSI FILTER & DSP
@@ -491,16 +496,62 @@ void audioProcessingTask(void *parameter) {
       continue;
     }
 
+    // Capture raw PCM1808 slot statistics before converting to PCM16.
+    // This distinguishes a silent ADC/data-line from a sample-alignment bug.
+    int rawSamples = (int)(bytes_read / sizeof(int32_t));
+    int32_t rawMin = INT32_MAX, rawMax = INT32_MIN;
+    uint32_t rawNonzero = 0;
+    int hiPeakEven = 0, hiPeakOdd = 0, loPeakEven = 0, loPeakOdd = 0;
+    for (int i = 0; i < rawSamples; ++i) {
+      const int32_t v = rx_raw_buf[i];
+      if (v < rawMin) rawMin = v;
+      if (v > rawMax) rawMax = v;
+      if (v != 0) ++rawNonzero;
+      const int hi = (int16_t)((uint32_t)v >> 16);
+      const int lo = (int16_t)((uint32_t)v & 0xFFFFU);
+      const int hiAbs = (hi == -32768) ? 32768 : abs(hi);
+      const int loAbs = (lo == -32768) ? 32768 : abs(lo);
+      if ((i & 1) == 0) {
+        if (hiAbs > hiPeakEven) hiPeakEven = hiAbs;
+        if (loAbs > loPeakEven) loPeakEven = loAbs;
+      } else {
+        if (hiAbs > hiPeakOdd) hiPeakOdd = hiAbs;
+        if (loAbs > loPeakOdd) loPeakOdd = loAbs;
+      }
+    }
+    g_rxHiPeakEven = hiPeakEven; g_rxHiPeakOdd = hiPeakOdd;
+    g_rxLoPeakEven = loPeakEven; g_rxLoPeakOdd = loPeakOdd;
+    g_rxRawMin = rawSamples ? rawMin : 0;
+    g_rxRawMax = rawSamples ? rawMax : 0;
+    g_rxRawNonzero = rawNonzero;
+    g_rxRaw0 = rawSamples > 0 ? rx_raw_buf[0] : 0;
+    g_rxRaw1 = rawSamples > 1 ? rx_raw_buf[1] : 0;
+    g_rxRaw2 = rawSamples > 2 ? rx_raw_buf[2] : 0;
+    g_rxRaw3 = rawSamples > 3 ? rx_raw_buf[3] : 0;
+
     // Count 32-bit channel slots, retain complete L/R pairs, then down-convert.
-    int samples = (int)(bytes_read / sizeof(int32_t));
+    int samples = rawSamples;
     samples &= ~1;
     if (samples < 100 || samples > (int)(sizeof(rx_buf) / sizeof(rx_buf[0]))) {
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
     }
     for (int i = 0; i < samples; ++i) {
-      // PCM1808's 24-bit sample is left-justified in the 32-bit I2S slot.
-      rx_buf[i] = (int16_t)(rx_raw_buf[i] >> 16);
+      // Pola terukur dari log perangkat (semua baris konsisten):
+      //   slot genap (kiri)  : 0xSSSSSSSS  -> sampel 16 bit ada di kedua setengah kata
+      //   slot ganjil (kanan): 0xXX00SSSS  -> sampel 16 bit ada di setengah bawah
+      // Jadi kiri = 16 bit atas, kanan = 16 bit bawah. TANPA geser bit.
+      const uint32_t w = (uint32_t)rx_raw_buf[i];
+      if (i & 1) {
+        uint16_t r = (uint16_t)(w & 0xFFFFU);
+        // Sebagian sampel kanan terbaca meleset 1 bit (0x7fxx / 0x80xx padahal
+        // sinyal kecil). Koreksi: geser kiri 1 bit. Sementara, sampai akar masalah ketemu.
+        const uint16_t t = r >> 8;
+        if (t == 0x7F || t == 0x80) r = (uint16_t)(r << 1);
+        rx_buf[i] = (int16_t)r;
+      } else {
+        rx_buf[i] = (int16_t)(w >> 16);
+      }
     }
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
     float master_linear = master_linear_cached;
@@ -638,18 +689,21 @@ void setup() {
   for(int i=0; i<4; i++) { for(int j=0; j<MAX_DELAY_SAMPLES; j++) delay_line[i][j] = 0.0f; delay_write_pos[i] = 0; }
   
   i2s_chan_config_t cfg0 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
+  esp_err_t i2s0_new_err = i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
   i2s_std_config_t std0_rx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
   i2s_std_config_t std0_tx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
-    .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
-  // Keep 32-bit clock slots on the shared bus, but use 32-bit samples for the PCM1808 RX
-  // and 16-bit payload samples for the DAC TX path.
+    .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
+  // RX/TX share I2S0 clocks. Log every init/enable result rather than silently continuing.
   std0_rx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
   std0_tx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
-  i2s_channel_init_std_mode(rx_handle, &std0_rx);
-  i2s_channel_init_std_mode(tx0_handle, &std0_tx);
-  i2s_channel_enable(rx_handle); i2s_channel_enable(tx0_handle);
+  esp_err_t i2s0_rx_init_err = i2s0_new_err == ESP_OK ? i2s_channel_init_std_mode(rx_handle, &std0_rx) : i2s0_new_err;
+  esp_err_t i2s0_tx_init_err = i2s0_new_err == ESP_OK ? i2s_channel_init_std_mode(tx0_handle, &std0_tx) : i2s0_new_err;
+  esp_err_t i2s0_rx_enable_err = i2s0_rx_init_err == ESP_OK ? i2s_channel_enable(rx_handle) : i2s0_rx_init_err;
+  esp_err_t i2s0_tx_enable_err = i2s0_tx_init_err == ESP_OK ? i2s_channel_enable(tx0_handle) : i2s0_tx_init_err;
+  Serial.printf("[I2S0 INIT] new=%s rx_init=%s tx_init=%s rx_enable=%s tx_enable=%s\n",
+    esp_err_to_name(i2s0_new_err), esp_err_to_name(i2s0_rx_init_err), esp_err_to_name(i2s0_tx_init_err),
+    esp_err_to_name(i2s0_rx_enable_err), esp_err_to_name(i2s0_tx_enable_err));
   
   i2s_chan_config_t cfg1 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
   i2s_new_channel(&cfg1, &tx1_handle, NULL);
@@ -698,12 +752,17 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: DEBUG-I2S (MCLK=GPIO18, slot32, MTU247, BLE security OFF)");
+  Serial.println("🔧 BUILD: DEBUG-I2S-DECODE3 (R koreksi geser 1 bit)");
 }
 
 void loop() {
   vTaskDelay(1000);
-  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d lastBytes=%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d\n",
-    (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes, g_rxPeakL, g_rxPeakR,
-    g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4, (int)gen_type, (int)deviceConnected);
+  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d bytes=%d rawMin=%ld rawMax=%ld rawNZ=%u raw=%08lx,%08lx,%08lx,%08lx hiPk=%d,%d loPk=%d,%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d\n",
+    (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes,
+    (long)g_rxRawMin, (long)g_rxRawMax, (unsigned)g_rxRawNonzero,
+    (unsigned long)(uint32_t)g_rxRaw0, (unsigned long)(uint32_t)g_rxRaw1,
+    (unsigned long)(uint32_t)g_rxRaw2, (unsigned long)(uint32_t)g_rxRaw3,
+    g_rxHiPeakEven, g_rxHiPeakOdd, g_rxLoPeakEven, g_rxLoPeakOdd,
+    g_rxPeakL, g_rxPeakR, g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4,
+    (int)gen_type, (int)deviceConnected);
 }
