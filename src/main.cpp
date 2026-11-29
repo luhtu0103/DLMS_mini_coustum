@@ -10,6 +10,7 @@
 #include <BLESecurity.h>
 #include <BLE2902.h>
 #include "driver/i2s_std.h"
+#include "esp_timer.h"
 #include <math.h>
 #include "esp_dsp.h"
 #include <Preferences.h>
@@ -95,6 +96,7 @@ volatile uint32_t g_rxFrames = 0, g_rxErrCount = 0;
 volatile int32_t g_rxRawMin = 0, g_rxRawMax = 0;
 volatile uint32_t g_rxRawNonzero = 0;
 volatile int g_rxLegacy = -1;
+volatile uint32_t g_procMaxUs = 0, g_procOver = 0;
 volatile int32_t g_rxRaw0 = 0, g_rxRaw1 = 0, g_rxRaw2 = 0, g_rxRaw3 = 0;
 // Split-slot diagnostics: peak magnitude of signed upper/lower 16-bit halves, even/odd I2S slots.
 volatile int g_rxHiPeakEven = 0, g_rxHiPeakOdd = 0, g_rxLoPeakEven = 0, g_rxLoPeakOdd = 0;
@@ -570,6 +572,7 @@ void audioProcessingTask(void *parameter) {
       int aL = abs((int)rx_buf[i]), aR = abs((int)rx_buf[i+1]);
       if (aL > pkL) pkL = aL; if (aR > pkR) pkR = aR;
     }
+    const int64_t tProc0 = esp_timer_get_time();
     g_rxPeakL = pkL; g_rxPeakR = pkR; g_rxFrames++;
     float rmsL = sqrt((float)sumL / (samples/2)) / 32768.0f;
     float rmsR = sqrt((float)sumR / (samples/2)) / 32768.0f;
@@ -639,6 +642,11 @@ void audioProcessingTask(void *parameter) {
       }
     }
 
+    {
+      const uint32_t us = (uint32_t)(esp_timer_get_time() - tProc0);
+      if (us > g_procMaxUs) g_procMaxUs = us;
+      if (us > 9000) g_procOver++;   // batas blok 512 frame = 10666 us
+    }
     for (int i = 0; i < samples; ++i) {
       tx0_32[i] = ((int32_t)tx0_buf[i]) << 16;
       tx1_32[i] = ((int32_t)tx1_buf[i]) << 16;
@@ -701,6 +709,7 @@ void setup() {
   for(int i=0; i<4; i++) { for(int j=0; j<MAX_DELAY_SAMPLES; j++) delay_line[i][j] = 0.0f; delay_write_pos[i] = 0; }
   
   i2s_chan_config_t cfg0 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  cfg0.dma_desc_num = 8; cfg0.dma_frame_num = 480;
   esp_err_t i2s0_new_err = i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
   i2s_std_config_t std0_rx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
@@ -718,6 +727,7 @@ void setup() {
     esp_err_to_name(i2s0_rx_enable_err), esp_err_to_name(i2s0_tx_enable_err));
   
   i2s_chan_config_t cfg1 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+  cfg1.dma_desc_num = 8; cfg1.dma_frame_num = 480;
   i2s_new_channel(&cfg1, &tx1_handle, NULL);
   i2s_std_config_t std1 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S1_BCK, .ws = (gpio_num_t)I2S1_WS, .dout = (gpio_num_t)I2S1_DOUT, .din = I2S_GPIO_UNUSED } };
@@ -725,7 +735,8 @@ void setup() {
   i2s_channel_init_std_mode(tx1_handle, &std1); i2s_channel_enable(tx1_handle);
   
   BLEDevice::init("DLMS_CUSTOM");
-  BLEDevice::setMTU(247);  // agar notifikasi panjang (OSC/LEVEL) tidak terpotong
+  BLEDevice::setMTU(247);
+  BLEDevice::setPower(ESP_PWR_LVL_N3);  // daya BLE lebih rendah: kurangi lonjakan arus/noise ke audio  // agar notifikasi panjang (OSC/LEVEL) tidak terpotong
   // KEAMANAN BLE DIMATIKAN SEMENTARA UNTUK UJI KONEKSI.
   // Aktifkan lagi setelah koneksi stabil, dan GANTI PIN (jangan pakai PIN publik).
   // BLESecurity *bleSecurity = new BLESecurity();
@@ -764,17 +775,18 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: DEBUG-I2S-TX32 (TX 32-bit, RX auto-layout)");
+  Serial.println("🔧 BUILD: DEBUG-I2S-TX32B (timing, DMA besar, BLE power N3)");
 }
 
 void loop() {
   vTaskDelay(1000);
-  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d bytes=%d rawMin=%ld rawMax=%ld rawNZ=%u raw=%08lx,%08lx,%08lx,%08lx hiPk=%d,%d loPk=%d,%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d legacy=%d\n",
+  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d bytes=%d rawMin=%ld rawMax=%ld rawNZ=%u raw=%08lx,%08lx,%08lx,%08lx hiPk=%d,%d loPk=%d,%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d legacy=%d procMaxUs=%lu over=%lu\n",
     (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes,
     (long)g_rxRawMin, (long)g_rxRawMax, (unsigned)g_rxRawNonzero,
     (unsigned long)(uint32_t)g_rxRaw0, (unsigned long)(uint32_t)g_rxRaw1,
     (unsigned long)(uint32_t)g_rxRaw2, (unsigned long)(uint32_t)g_rxRaw3,
     g_rxHiPeakEven, g_rxHiPeakOdd, g_rxLoPeakEven, g_rxLoPeakOdd,
     g_rxPeakL, g_rxPeakR, g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4,
-    (int)gen_type, (int)deviceConnected, (int)g_rxLegacy);
+    (int)gen_type, (int)deviceConnected, (int)g_rxLegacy, (unsigned long)g_procMaxUs, (unsigned long)g_procOver);
+  g_procMaxUs = 0;
 }
