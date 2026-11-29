@@ -51,7 +51,11 @@ export const nativeBLE = {
       throw error;
     }
 
-    return { deviceId: device.deviceId, name: device.name || 'ESP32-S3' };
+    // Diagnostik: baca MTU hasil negosiasi (paket notifikasi maksimum = MTU - 3).
+    let mtu = null;
+    try { mtu = await BleClient.getMtu(device.deviceId); } catch (_) {}
+
+    return { deviceId: device.deviceId, name: device.name || 'ESP32-S3', mtu };
   },
 
   async write(text) {
