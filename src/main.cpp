@@ -94,6 +94,7 @@ volatile int g_rxPeakL = 0, g_rxPeakR = 0, g_rxLastBytes = 0, g_rxLastErr = 0;
 volatile uint32_t g_rxFrames = 0, g_rxErrCount = 0;
 volatile int32_t g_rxRawMin = 0, g_rxRawMax = 0;
 volatile uint32_t g_rxRawNonzero = 0;
+volatile int g_rxLegacy = -1;
 volatile int32_t g_rxRaw0 = 0, g_rxRaw1 = 0, g_rxRaw2 = 0, g_rxRaw3 = 0;
 // Split-slot diagnostics: peak magnitude of signed upper/lower 16-bit halves, even/odd I2S slots.
 volatile int g_rxHiPeakEven = 0, g_rxHiPeakOdd = 0, g_rxLoPeakEven = 0, g_rxLoPeakOdd = 0;
@@ -486,6 +487,7 @@ void audioProcessingTask(void *parameter) {
   int32_t rx_raw_buf[512 * 2];
   int16_t rx_buf[512 * 2], tx0_buf[512 * 2], tx1_buf[512 * 2];
   size_t bytes_read, bytes_written;
+  static int32_t tx0_32[512 * 2], tx1_32[512 * 2];
 
   while (true) {
     const esp_err_t readResult = i2s_channel_read(rx_handle, rx_raw_buf, sizeof(rx_raw_buf), &bytes_read, portMAX_DELAY);
@@ -536,13 +538,27 @@ void audioProcessingTask(void *parameter) {
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
     }
-    for (int i = 0; i < samples; ++i) {
-      // Pola terukur dari log perangkat (semua baris konsisten):
-      //   slot genap (kiri)  : 0xSSSSSSSS  -> sampel 16 bit ada di kedua setengah kata
-      //   slot ganjil (kanan): 0xXX00SSSS  -> sampel 16 bit ada di setengah bawah
-      // Jadi kiri = 16 bit atas, kanan = 16 bit bawah. TANPA geser bit.
+    // Deteksi susunan data: susunan lama (campuran 16/32 bit) punya kata genap
+    // dengan dua setengah identik. Susunan standar (semua 32 bit) tidak.
+    int eqHalves = 0, probe = 0;
+    for (int i = 0; i < samples && probe < 32; i += 2, ++probe) {
       const uint32_t w = (uint32_t)rx_raw_buf[i];
-      rx_buf[i] = (i & 1) ? (int16_t)(w & 0xFFFFU) : (int16_t)(w >> 16);
+      if ((w >> 16) == (w & 0xFFFFU)) eqHalves++;
+    }
+    const bool legacyLayout = (probe > 0) && (eqHalves * 100 >= probe * 85);
+    g_rxLegacy = legacyLayout ? 1 : 0;
+    for (int i = 0; i < samples; ++i) {
+      const uint32_t w = (uint32_t)rx_raw_buf[i];
+      if (!legacyLayout) {
+        rx_buf[i] = (int16_t)(w >> 16);
+      } else if (i & 1) {
+        uint16_t r = (uint16_t)(w & 0xFFFFU);
+        const uint16_t t = r >> 8;
+        if (t == 0x7F || t == 0x80) r = (uint16_t)(r << 1);
+        rx_buf[i] = (int16_t)r;
+      } else {
+        rx_buf[i] = (int16_t)(w >> 16);
+      }
     }
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
     float master_linear = master_linear_cached;
@@ -623,8 +639,13 @@ void audioProcessingTask(void *parameter) {
       }
     }
 
-    i2s_channel_write(tx0_handle, tx0_buf, validBytes, &bytes_written, portMAX_DELAY);
-    i2s_channel_write(tx1_handle, tx1_buf, validBytes, &bytes_written, portMAX_DELAY);
+    for (int i = 0; i < samples; ++i) {
+      tx0_32[i] = ((int32_t)tx0_buf[i]) << 16;
+      tx1_32[i] = ((int32_t)tx1_buf[i]) << 16;
+    }
+    const size_t txBytes = (size_t)samples * sizeof(int32_t);
+    i2s_channel_write(tx0_handle, tx0_32, txBytes, &bytes_written, portMAX_DELAY);
+    i2s_channel_write(tx1_handle, tx1_32, txBytes, &bytes_written, portMAX_DELAY);
   }
 }
 
@@ -683,7 +704,7 @@ void setup() {
   esp_err_t i2s0_new_err = i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
   i2s_std_config_t std0_rx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
-  i2s_std_config_t std0_tx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+  i2s_std_config_t std0_tx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
   // RX/TX share I2S0 clocks. Log every init/enable result rather than silently continuing.
   std0_rx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
@@ -698,7 +719,7 @@ void setup() {
   
   i2s_chan_config_t cfg1 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
   i2s_new_channel(&cfg1, &tx1_handle, NULL);
-  i2s_std_config_t std1 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+  i2s_std_config_t std1 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S1_BCK, .ws = (gpio_num_t)I2S1_WS, .dout = (gpio_num_t)I2S1_DOUT, .din = I2S_GPIO_UNUSED } };
   std1.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
   i2s_channel_init_std_mode(tx1_handle, &std1); i2s_channel_enable(tx1_handle);
@@ -743,17 +764,17 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: DEBUG-I2S-DECODE2 (L=hi16 slot genap, R=lo16 slot ganjil)");
+  Serial.println("🔧 BUILD: DEBUG-I2S-TX32 (TX 32-bit, RX auto-layout)");
 }
 
 void loop() {
   vTaskDelay(1000);
-  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d bytes=%d rawMin=%ld rawMax=%ld rawNZ=%u raw=%08lx,%08lx,%08lx,%08lx hiPk=%d,%d loPk=%d,%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d\n",
+  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d bytes=%d rawMin=%ld rawMax=%ld rawNZ=%u raw=%08lx,%08lx,%08lx,%08lx hiPk=%d,%d loPk=%d,%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d legacy=%d\n",
     (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes,
     (long)g_rxRawMin, (long)g_rxRawMax, (unsigned)g_rxRawNonzero,
     (unsigned long)(uint32_t)g_rxRaw0, (unsigned long)(uint32_t)g_rxRaw1,
     (unsigned long)(uint32_t)g_rxRaw2, (unsigned long)(uint32_t)g_rxRaw3,
     g_rxHiPeakEven, g_rxHiPeakOdd, g_rxLoPeakEven, g_rxLoPeakOdd,
     g_rxPeakL, g_rxPeakR, g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4,
-    (int)gen_type, (int)deviceConnected);
+    (int)gen_type, (int)deviceConnected, (int)g_rxLegacy);
 }
