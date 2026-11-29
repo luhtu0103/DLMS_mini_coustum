@@ -32,7 +32,7 @@ i2s_chan_handle_t tx0_handle = NULL;
 i2s_chan_handle_t tx1_handle = NULL;
 
 #define SAMPLE_RATE 48000.0f
-#define FFT_SIZE 256
+#define FFT_SIZE 1024
 #define MAX_DELAY_SAMPLES 512
 
 typedef struct {
@@ -516,14 +516,41 @@ void processFFT() {
   for (int i = 0; i < FFT_SIZE; i++) { fft_input[i*2] = fft_buffer[i] * window[i]; fft_input[i*2+1] = 0.0f; }
   dsps_fft2r_fc32(fft_input, FFT_SIZE);
   dsps_bit_rev_fc32(fft_input, FFT_SIZE);
-  int band_bins[8] = {0, 1, 2, 3, 6, 13, 32, 80};
+  int band_bins[8] = {0, 4, 8, 12, 24, 52, 128, 320};   // rentang frekuensi sama seperti FFT 256, skala x4
   for (int b = 0; b < 7; b++) {
     float sum = 0; int count = 0;
     for (int i = band_bins[b]; i <= band_bins[b+1] && i < FFT_SIZE/2; i++) {
       sum += sqrt(fft_input[i*2]*fft_input[i*2] + fft_input[i*2+1]*fft_input[i*2+1]); count++;
     }
-    float mag = count > 0 ? sum / count : 0;
+    float mag = count > 0 ? (sum / count) / (FFT_SIZE / 256.0f) : 0;   // normalisasi supaya level sama dgn FFT 256
     spectrum[b] = (mag > 0.001) ? constrain((int)(20 * log10(mag) + 50), 0, 100) : 0;
+  }
+}
+
+// ---- Spektrum 4 output: 7 pita (60,150,400,1k,2.4k,6k,15k Hz), skala 0-100 = -60..+10 dBFS ----
+static float outFftBuf[4][FFT_SIZE];
+static int outFftCount = 0;
+volatile int spectrumOut[4][7] = {{0}};
+static const int OUT_BAND_EDGE_HZ[8] = {20, 95, 245, 632, 1549, 3795, 9487, 20000};
+
+void processOutputSpectra() {
+  const float binHz = SAMPLE_RATE / FFT_SIZE;
+  for (int ch = 0; ch < 4; ch++) {
+    for (int i = 0; i < FFT_SIZE; i++) { fft_input[i*2] = outFftBuf[ch][i] * window[i]; fft_input[i*2+1] = 0.0f; }
+    dsps_fft2r_fc32(fft_input, FFT_SIZE);
+    dsps_bit_rev_fc32(fft_input, FFT_SIZE);
+    for (int b = 0; b < 7; b++) {
+      int k0 = (b == 0) ? 1 : (int)(OUT_BAND_EDGE_HZ[b] / binHz) + 1;
+      int k1 = (int)(OUT_BAND_EDGE_HZ[b+1] / binHz);
+      if (k1 > FFT_SIZE/2 - 1) k1 = FFT_SIZE/2 - 1;
+      if (k1 < k0) k1 = k0;
+      float pw = 0.0f;
+      for (int k = k0; k <= k1; k++) pw += fft_input[k*2]*fft_input[k*2] + fft_input[k*2+1]*fft_input[k*2+1];
+      // Parseval untuk jendela Hann (U=0.375), sisi positif saja -> rata-rata kuadrat sinyal pita ini.
+      const float meanSq = 2.0f * pw / ((float)FFT_SIZE * (float)FFT_SIZE * 0.375f);
+      const float db = 10.0f * log10f(meanSq + 1e-12f);
+      spectrumOut[ch][b] = constrain((int)((db + 60.0f) * (100.0f / 70.0f)), 0, 100);
+    }
   }
 }
 
@@ -602,6 +629,12 @@ void audioProcessingTask(void *parameter) {
       float o3 = processOutputChannel(&out3, sampL, sampR, master_linear, 2);
       float o4 = processOutputChannel(&out4, sampL, sampR, master_linear, 3);
       
+      if (deviceConnected) {
+        outFftBuf[0][outFftCount] = o1; outFftBuf[1][outFftCount] = o2;
+        outFftBuf[2][outFftCount] = o3; outFftBuf[3][outFftCount] = o4;
+        if (++outFftCount >= FFT_SIZE) { processOutputSpectra(); outFftCount = 0; }
+      } else outFftCount = 0;
+
       tx0_buf[i] = constrain((int16_t)(o1 * 32767.0f), -32768, 32767);
       tx0_buf[i+1] = constrain((int16_t)(o2 * 32767.0f), -32768, 32767);
       tx1_buf[i] = constrain((int16_t)(o3 * 32767.0f), -32768, 32767);
@@ -659,6 +692,15 @@ void bleTxTask(void *parameter) {
       snprintf(buf, sizeof(buf), "SPECTRUM:%d,%d,%d,%d,%d,%d,%d", spectrum[0],spectrum[1],spectrum[2],spectrum[3],spectrum[4],spectrum[5],spectrum[6]);
       g_levelChar->setValue(buf); g_levelChar->notify(); vTaskDelay(2);
       
+      {
+        char sp4[160]; int sp = snprintf(sp4, sizeof(sp4), "SPECTRUM4:");
+        for (int ch = 0; ch < 4; ch++) {
+          for (int b = 0; b < 7; b++) sp += snprintf(sp4 + sp, sizeof(sp4) - sp, b == 6 ? "%d" : "%d,", (int)spectrumOut[ch][b]);
+          if (ch < 3) sp += snprintf(sp4 + sp, sizeof(sp4) - sp, "|");
+        }
+        g_levelChar->setValue(sp4); g_levelChar->notify(); vTaskDelay(2);
+      }
+
       char osc_str[300] = "OSC:"; int pos = 4;
       for(int j=0; j<50; j++) { pos += snprintf(osc_str+pos, sizeof(osc_str)-pos, "%d,", osc_buffer[j]); if(pos >= (int)sizeof(osc_str)-10) break; }
       if(pos > 4) osc_str[pos-1] = '\0';
@@ -757,7 +799,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-2 (auto-save NVS, GET_STATE di bleTxTask, conn param)");
+  Serial.println("🔧 BUILD: FINAL-3 (spektrum 4-out nyata, FFT 1024)");
 }
 
 void loop() {
