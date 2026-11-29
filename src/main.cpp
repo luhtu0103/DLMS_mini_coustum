@@ -632,11 +632,14 @@ void setup() {
   i2s_channel_init_std_mode(tx1_handle, &std1); i2s_channel_enable(tx1_handle);
   
   BLEDevice::init("DLMS_CUSTOM");
-  BLESecurity *bleSecurity = new BLESecurity();
-  bleSecurity->setAuthenticationMode(ESP_LE_AUTH_REQ_SC_MITM_BOND);
-  bleSecurity->setCapability(ESP_IO_CAP_OUT);
-  bleSecurity->setStaticPIN(482731);
-  BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
+  BLEDevice::setMTU(247);  // agar notifikasi panjang (OSC/LEVEL) tidak terpotong
+  // KEAMANAN BLE DIMATIKAN SEMENTARA UNTUK UJI KONEKSI.
+  // Aktifkan lagi setelah koneksi stabil, dan GANTI PIN (jangan pakai PIN publik).
+  // BLESecurity *bleSecurity = new BLESecurity();
+  // bleSecurity->setAuthenticationMode(ESP_LE_AUTH_REQ_SC_MITM_BOND);
+  // bleSecurity->setCapability(ESP_IO_CAP_OUT);
+  // bleSecurity->setStaticPIN(482731);
+  // BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
   BLEServer *pServer = BLEDevice::createServer();
   pServer->setCallbacks(new MyServerCallbacks());
   BLEService *pService = pServer->createService(SERVICE_UUID);
@@ -661,9 +664,10 @@ void setup() {
   inR.gain_db = 0.0f; inR.gain_linear = 1.0f; inR.is_mute = false; inR.peq_freq = 1000.0f; inR.peq_gain = 0.0f;
   calcBiquadPEQ(&inL.peq, inL.peq_freq, inL.peq_gain, 1.0f);
   calcBiquadPEQ(&inR.peq, inR.peq_freq, inR.peq_gain, 1.0f);
-  preferences.begin("dlms_v11", false); preferences.end();
+
+  preferences.begin("dlms_v11", false); preferences.end();  // buat namespace NVS di boot pertama
   loadFromNVS();
-  
+
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
