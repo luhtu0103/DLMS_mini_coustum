@@ -660,18 +660,21 @@ void setup() {
   for(int i=0; i<4; i++) { for(int j=0; j<MAX_DELAY_SAMPLES; j++) delay_line[i][j] = 0.0f; delay_write_pos[i] = 0; }
   
   i2s_chan_config_t cfg0 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
+  esp_err_t i2s0_new_err = i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
   i2s_std_config_t std0_rx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
   i2s_std_config_t std0_tx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
-  // Keep 32-bit clock slots on the shared bus, but use 32-bit samples for the PCM1808 RX
-  // and 16-bit payload samples for the DAC TX path.
+  // RX/TX share I2S0 clocks. Log every init/enable result rather than silently continuing.
   std0_rx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
   std0_tx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
-  i2s_channel_init_std_mode(rx_handle, &std0_rx);
-  i2s_channel_init_std_mode(tx0_handle, &std0_tx);
-  i2s_channel_enable(rx_handle); i2s_channel_enable(tx0_handle);
+  esp_err_t i2s0_rx_init_err = i2s0_new_err == ESP_OK ? i2s_channel_init_std_mode(rx_handle, &std0_rx) : i2s0_new_err;
+  esp_err_t i2s0_tx_init_err = i2s0_new_err == ESP_OK ? i2s_channel_init_std_mode(tx0_handle, &std0_tx) : i2s0_new_err;
+  esp_err_t i2s0_rx_enable_err = i2s0_rx_init_err == ESP_OK ? i2s_channel_enable(rx_handle) : i2s0_rx_init_err;
+  esp_err_t i2s0_tx_enable_err = i2s0_tx_init_err == ESP_OK ? i2s_channel_enable(tx0_handle) : i2s0_tx_init_err;
+  Serial.printf("[I2S0 INIT] new=%s rx_init=%s tx_init=%s rx_enable=%s tx_enable=%s\\n",
+    esp_err_to_name(i2s0_new_err), esp_err_to_name(i2s0_rx_init_err), esp_err_to_name(i2s0_tx_init_err),
+    esp_err_to_name(i2s0_rx_enable_err), esp_err_to_name(i2s0_tx_enable_err));
   
   i2s_chan_config_t cfg1 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
   i2s_new_channel(&cfg1, &tx1_handle, NULL);
