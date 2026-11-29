@@ -476,24 +476,31 @@ void processFFT() {
 }
 
 void audioProcessingTask(void *parameter) {
+  // PCM1808 emits 24-bit audio in 32-bit I2S slots. Read full slots first,
+  // then convert the left-justified sample to signed PCM16 for the DSP.
+  int32_t rx_raw_buf[512 * 2];
   int16_t rx_buf[512 * 2], tx0_buf[512 * 2], tx1_buf[512 * 2];
   size_t bytes_read, bytes_written;
-  
+
   while (true) {
-    const esp_err_t readResult = i2s_channel_read(rx_handle, rx_buf, sizeof(rx_buf), &bytes_read, portMAX_DELAY);
+    const esp_err_t readResult = i2s_channel_read(rx_handle, rx_raw_buf, sizeof(rx_raw_buf), &bytes_read, portMAX_DELAY);
     g_rxLastBytes = (int)bytes_read; g_rxLastErr = (int)readResult;
-    if (readResult != ESP_OK || bytes_read < 100 * sizeof(int16_t) || bytes_read > sizeof(rx_buf)) {
+    if (readResult != ESP_OK || bytes_read < 100 * 2 * sizeof(int32_t) || bytes_read > sizeof(rx_raw_buf)) {
       g_rxErrCount++;
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
     }
 
-    // Process complete stereo frames only; never divide by zero or read past a partial frame.
-    int samples = (int)(bytes_read / sizeof(int16_t));
+    // Count 32-bit channel slots, retain complete L/R pairs, then down-convert.
+    int samples = (int)(bytes_read / sizeof(int32_t));
     samples &= ~1;
     if (samples < 100 || samples > (int)(sizeof(rx_buf) / sizeof(rx_buf[0]))) {
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
+    }
+    for (int i = 0; i < samples; ++i) {
+      // PCM1808's 24-bit sample is left-justified in the 32-bit I2S slot.
+      rx_buf[i] = (int16_t)(rx_raw_buf[i] >> 16);
     }
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
     float master_linear = master_linear_cached;
@@ -632,11 +639,16 @@ void setup() {
   
   i2s_chan_config_t cfg0 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
-  i2s_std_config_t std0 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+  i2s_std_config_t std0_rx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
-  // Slot 32 bit di bus (PCM1808/PCM5102A butuh 64 BCK per frame); data di buffer tetap 16 bit.
-  std0.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
-  i2s_channel_init_std_mode(rx_handle, &std0); i2s_channel_init_std_mode(tx0_handle, &std0);
+  i2s_std_config_t std0_tx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+    .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
+  // Keep 32-bit clock slots on the shared bus, but use 32-bit samples for the PCM1808 RX
+  // and 16-bit payload samples for the DAC TX path.
+  std0_rx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
+  std0_tx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
+  i2s_channel_init_std_mode(rx_handle, &std0_rx);
+  i2s_channel_init_std_mode(tx0_handle, &std0_tx);
   i2s_channel_enable(rx_handle); i2s_channel_enable(tx0_handle);
   
   i2s_chan_config_t cfg1 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
