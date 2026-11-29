@@ -49,6 +49,8 @@ typedef struct {
   bool comp_on; float comp_thresh; float comp_ratio;
   float comp_attack_coeff; float comp_release_coeff; float comp_envelope;
   biquad_t hpf; biquad_t lpf; biquad_t peq[3];
+  float hst2[4]; float lst2[4];   // state tahap ke-2 filter 24 dB (x1,x2,y1,y2)
+  float comp_level;               // detektor level kompresor
 } OutputChannel;
 
 OutputChannel out1, out2, out3, out4;
@@ -136,9 +138,22 @@ float processBiquad(float input, biquad_t *f) {
   return y;
 }
 
+// Biquad dengan koefisien dari 'f' tetapi state sendiri (untuk tahap ke-2 filter 24 dB).
+float processBiquadSt(float input, biquad_t *f, float *st) {
+  float b0,b1,b2,a1,a2;
+  portENTER_CRITICAL(&dspCoeffMux); b0=f->b0; b1=f->b1; b2=f->b2; a1=f->a1; a2=f->a2; portEXIT_CRITICAL(&dspCoeffMux);
+  float y = (b0 * input) + (b1 * st[0]) + (b2 * st[1]) - (a1 * st[2]) - (a2 * st[3]);
+  st[1] = st[0]; st[0] = input; st[3] = st[2]; st[2] = y;
+  return y;
+}
+
 float processCompressor(float input, OutputChannel *out) {
   if (!out->comp_on) return input;
-  float input_db = 20.0f * log10f(fabsf(input) + 1e-6f);
+  // Detektor puncak: naik instan, turun pelan (~40 ms) supaya penguatan tidak
+  // berubah di frekuensi audio (penyebab distorsi/kresek).
+  const float a = fabsf(input);
+  out->comp_level = (a > out->comp_level) ? a : out->comp_level * 0.9995f;
+  float input_db = 20.0f * log10f(out->comp_level + 1e-6f);
   float gr_db = 0.0f;
   if (input_db > out->comp_thresh) {
     gr_db = (input_db - out->comp_thresh) * (1.0f - (1.0f / out->comp_ratio));
@@ -160,8 +175,21 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
   o *= out->gain_linear;
   
   if (!global_bypass) {
-    if (out->hpf_on) { o = processBiquad(o, &out->hpf); if (out->hpf_slope == 24) o = processBiquad(o, &out->hpf); }
-    if (out->lpf_on) { o = processBiquad(o, &out->lpf); if (out->lpf_slope == 24) o = processBiquad(o, &out->lpf); }
+    // Saat filter/kompresor baru dinyalakan, isi state dengan nilai tunak agar tidak ada "krek".
+    static bool prevHpf[4], prevLpf[4], prevComp[4];
+    if (out->hpf_on && !prevHpf[ch_idx]) {
+      out->hpf.x1 = out->hpf.x2 = o; out->hpf.y1 = out->hpf.y2 = 0.0f;
+      for (int k = 0; k < 4; ++k) out->hst2[k] = 0.0f;
+    }
+    if (out->lpf_on && !prevLpf[ch_idx]) {
+      out->lpf.x1 = out->lpf.x2 = o; out->lpf.y1 = out->lpf.y2 = o;
+      out->lst2[0] = out->lst2[1] = out->lst2[2] = out->lst2[3] = o;
+    }
+    if (out->comp_on && !prevComp[ch_idx]) { out->comp_envelope = 0.0f; out->comp_level = fabsf(o); }
+    prevHpf[ch_idx] = out->hpf_on; prevLpf[ch_idx] = out->lpf_on; prevComp[ch_idx] = out->comp_on;
+
+    if (out->hpf_on) { o = processBiquad(o, &out->hpf); if (out->hpf_slope == 24) o = processBiquadSt(o, &out->hpf, out->hst2); }
+    if (out->lpf_on) { o = processBiquad(o, &out->lpf); if (out->lpf_slope == 24) o = processBiquadSt(o, &out->lpf, out->lst2); }
     o = processBiquad(o, &out->peq[0]); o = processBiquad(o, &out->peq[1]); o = processBiquad(o, &out->peq[2]);
     o = processCompressor(o, out);
     if (out->limiter_on) { 
@@ -775,7 +803,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: DEBUG-I2S-TX32B (timing, DMA besar, BLE power N3)");
+  Serial.println("🔧 BUILD: DEBUG-I2S-TX32C (filter 24dB & kompresor diperbaiki)");
 }
 
 void loop() {
