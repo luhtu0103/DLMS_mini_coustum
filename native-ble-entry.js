@@ -26,9 +26,11 @@ export const nativeBLE = {
     return device;
   },
 
-  async connect(onData, onDisconnect) {
-    await initialize();
-    device = await BleClient.requestDevice({ services: [SERVICE_UUID] });
+  hasDevice() {
+    return !!device;
+  },
+
+  async _attach(onData, onDisconnect) {
     await BleClient.connect(device.deviceId, () => {
       connected = false;
       if (typeof onDisconnect === 'function') onDisconnect();
@@ -47,7 +49,6 @@ export const nativeBLE = {
     } catch (error) {
       try { await BleClient.disconnect(device.deviceId); } catch (_) {}
       connected = false;
-      device = null;
       throw error;
     }
 
@@ -56,6 +57,26 @@ export const nativeBLE = {
     try { mtu = await BleClient.getMtu(device.deviceId); } catch (_) {}
 
     return { deviceId: device.deviceId, name: device.name || 'ESP32-S3', mtu };
+  },
+
+  async connect(onData, onDisconnect) {
+    await initialize();
+    device = await BleClient.requestDevice({ services: [SERVICE_UUID] });
+    try {
+      return await this._attach(onData, onDisconnect);
+    } catch (error) {
+      device = null;
+      throw error;
+    }
+  },
+
+  // Sambung ulang ke perangkat yang sama TANPA membuka pemilih perangkat.
+  async reconnect(onData, onDisconnect) {
+    await initialize();
+    if (!device) throw new Error('Belum ada perangkat tersimpan');
+    // Lepas sisa koneksi GATT lama di Android supaya sambungan baru bersih.
+    try { await BleClient.disconnect(device.deviceId); } catch (_) {}
+    return await this._attach(onData, onDisconnect);
   },
 
   async write(text) {
