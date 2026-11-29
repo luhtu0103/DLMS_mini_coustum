@@ -89,6 +89,9 @@ volatile int osc_buffer_out2[50] = {0};
 volatile int osc_buffer_out3[50] = {0};
 volatile int osc_buffer_out4[50] = {0};
 int fft_sample_count = 0;
+// --- Diagnostik I2S input (dicetak tiap detik di loop) ---
+volatile int g_rxPeakL = 0, g_rxPeakR = 0, g_rxLastBytes = 0, g_rxLastErr = 0;
+volatile uint32_t g_rxFrames = 0, g_rxErrCount = 0;
 
 // ==========================================
 // FUNGSI FILTER & DSP
@@ -478,7 +481,9 @@ void audioProcessingTask(void *parameter) {
   
   while (true) {
     const esp_err_t readResult = i2s_channel_read(rx_handle, rx_buf, sizeof(rx_buf), &bytes_read, portMAX_DELAY);
+    g_rxLastBytes = (int)bytes_read; g_rxLastErr = (int)readResult;
     if (readResult != ESP_OK || bytes_read < 100 * sizeof(int16_t) || bytes_read > sizeof(rx_buf)) {
+      g_rxErrCount++;
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
     }
@@ -494,7 +499,13 @@ void audioProcessingTask(void *parameter) {
     float master_linear = master_linear_cached;
     
     int64_t sumL = 0, sumR = 0;
-    for (int i = 0; i < samples; i += 2) { sumL += (int64_t)rx_buf[i]*rx_buf[i]; sumR += (int64_t)rx_buf[i+1]*rx_buf[i+1]; }
+    int pkL = 0, pkR = 0;
+    for (int i = 0; i < samples; i += 2) {
+      sumL += (int64_t)rx_buf[i]*rx_buf[i]; sumR += (int64_t)rx_buf[i+1]*rx_buf[i+1];
+      int aL = abs((int)rx_buf[i]), aR = abs((int)rx_buf[i+1]);
+      if (aL > pkL) pkL = aL; if (aR > pkR) pkR = aR;
+    }
+    g_rxPeakL = pkL; g_rxPeakR = pkR; g_rxFrames++;
     float rmsL = sqrt((float)sumL / (samples/2)) / 32768.0f;
     float rmsR = sqrt((float)sumR / (samples/2)) / 32768.0f;
     g_levelL = (rmsL > 0.001) ? constrain((int)(20 * log10(rmsL) + 60), 0, 100) : 0;
@@ -675,6 +686,12 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
+  Serial.println("🔧 BUILD: DEBUG-I2S (MCLK=GPIO18, slot32, MTU247, BLE security OFF)");
 }
 
-void loop() { vTaskDelay(1000); }
+void loop() {
+  vTaskDelay(1000);
+  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d lastBytes=%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d\n",
+    (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes, g_rxPeakL, g_rxPeakR,
+    g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4, (int)gen_type, (int)deviceConnected);
+}
