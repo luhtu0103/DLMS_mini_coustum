@@ -92,6 +92,9 @@ int fft_sample_count = 0;
 // --- Diagnostik I2S input (dicetak tiap detik di loop) ---
 volatile int g_rxPeakL = 0, g_rxPeakR = 0, g_rxLastBytes = 0, g_rxLastErr = 0;
 volatile uint32_t g_rxFrames = 0, g_rxErrCount = 0;
+volatile int32_t g_rxRawMin = 0, g_rxRawMax = 0;
+volatile uint32_t g_rxRawNonzero = 0;
+volatile int32_t g_rxRaw0 = 0, g_rxRaw1 = 0, g_rxRaw2 = 0, g_rxRaw3 = 0;
 
 // ==========================================
 // FUNGSI FILTER & DSP
@@ -491,8 +494,27 @@ void audioProcessingTask(void *parameter) {
       continue;
     }
 
+    // Capture raw PCM1808 slot statistics before converting to PCM16.
+    // This distinguishes a silent ADC/data-line from a sample-alignment bug.
+    int rawSamples = (int)(bytes_read / sizeof(int32_t));
+    int32_t rawMin = INT32_MAX, rawMax = INT32_MIN;
+    uint32_t rawNonzero = 0;
+    for (int i = 0; i < rawSamples; ++i) {
+      const int32_t v = rx_raw_buf[i];
+      if (v < rawMin) rawMin = v;
+      if (v > rawMax) rawMax = v;
+      if (v != 0) ++rawNonzero;
+    }
+    g_rxRawMin = rawSamples ? rawMin : 0;
+    g_rxRawMax = rawSamples ? rawMax : 0;
+    g_rxRawNonzero = rawNonzero;
+    g_rxRaw0 = rawSamples > 0 ? rx_raw_buf[0] : 0;
+    g_rxRaw1 = rawSamples > 1 ? rx_raw_buf[1] : 0;
+    g_rxRaw2 = rawSamples > 2 ? rx_raw_buf[2] : 0;
+    g_rxRaw3 = rawSamples > 3 ? rx_raw_buf[3] : 0;
+
     // Count 32-bit channel slots, retain complete L/R pairs, then down-convert.
-    int samples = (int)(bytes_read / sizeof(int32_t));
+    int samples = rawSamples;
     samples &= ~1;
     if (samples < 100 || samples > (int)(sizeof(rx_buf) / sizeof(rx_buf[0]))) {
       vTaskDelay(pdMS_TO_TICKS(1));
@@ -703,7 +725,11 @@ void setup() {
 
 void loop() {
   vTaskDelay(1000);
-  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d lastBytes=%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d\n",
-    (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes, g_rxPeakL, g_rxPeakR,
-    g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4, (int)gen_type, (int)deviceConnected);
+  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d bytes=%d rawMin=%ld rawMax=%ld rawNZ=%u raw=%08lx,%08lx,%08lx,%08lx peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d\n",
+    (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes,
+    (long)g_rxRawMin, (long)g_rxRawMax, (unsigned)g_rxRawNonzero,
+    (unsigned long)(uint32_t)g_rxRaw0, (unsigned long)(uint32_t)g_rxRaw1,
+    (unsigned long)(uint32_t)g_rxRaw2, (unsigned long)(uint32_t)g_rxRaw3,
+    g_rxPeakL, g_rxPeakR, g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4,
+    (int)gen_type, (int)deviceConnected);
 }
