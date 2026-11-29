@@ -1418,3 +1418,42 @@ body {
   #page-routing .routing-quick-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #page-routing .routing-right-panel { display:block; }
 }
+
+/* ===== TEMA PREMIUM v1 (halaman OUT) ===== */
+#page-setting { --out-accent: var(--color-out1); }
+#page-setting[data-out="2"] { --out-accent: var(--color-out2); }
+#page-setting[data-out="3"] { --out-accent: var(--color-out3); }
+#page-setting[data-out="4"] { --out-accent: var(--color-out4); }
+#page-setting { background: radial-gradient(120% 80% at 50% 0%, #0f1d38 0%, #060b16 60%, #03060d 100%); }
+#page-setting .control-card, #page-setting .col-meters, #page-setting .col-graph {
+  background: linear-gradient(160deg, rgba(28,44,76,.75), rgba(8,14,28,.9));
+  border: 1px solid rgba(255,255,255,.08);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), inset 0 -8px 18px rgba(0,0,0,.35), 0 4px 14px rgba(0,0,0,.45);
+}
+#page-setting .card-title { color: #cfe3ff; letter-spacing: 1.2px; }
+#page-setting .out-tab { border-radius: 14px; padding: 5px 12px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+#page-setting .out-tab.active { background: var(--out-accent); border-color: var(--out-accent); color:#000; box-shadow: 0 0 14px var(--out-accent), 0 0 4px var(--out-accent) inset; }
+#page-setting .out-tab-btn { border-radius: 14px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+#page-setting .out-tab-btn.active { background: linear-gradient(180deg, var(--out-accent), color-mix(in srgb, var(--out-accent) 60%, #000)); color:#000; border-color: var(--out-accent); box-shadow: 0 0 14px var(--out-accent); }
+#page-setting .toggle-switch { border-radius: 12px; padding: 3px 9px; background:#16233a; border:1px solid rgba(255,255,255,.1); }
+#page-setting .toggle-switch.on { background: var(--out-accent); color:#000; box-shadow: 0 0 12px var(--out-accent); }
+#page-setting .slope-btn.active { color: var(--out-accent); border-color: var(--out-accent); box-shadow: 0 0 6px var(--out-accent); }
+#page-setting .step-btn { background: linear-gradient(180deg,#22365a,#121e36); color: var(--out-accent); border:1px solid rgba(255,255,255,.1); border-radius: 50%; width:22px; height:22px; }
+#page-setting .step-btn:active { background: var(--out-accent); color:#000; }
+#page-setting .val-display { color:#fff; text-shadow: 0 0 6px var(--out-accent); }
+#page-setting input[type=range] {
+  height: 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.08);
+  background: linear-gradient(90deg, var(--out-accent) 0%, var(--out-accent) var(--p,50%), #0a1222 var(--p,50%), #0a1222 100%);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.7);
+}
+#page-setting input[type=range]::-webkit-slider-thumb {
+  width: 20px; height: 20px; background: radial-gradient(circle at 35% 30%, #fff, var(--out-accent) 70%);
+  border: 2px solid #0a1222; box-shadow: 0 0 10px var(--out-accent);
+}
+#page-setting .reset-btn { border-radius: 14px; }
+#page-setting .graph-header { color:#cfe3ff; letter-spacing:1.5px; font-weight:bold; }
+#page-setting .svg-container { position: relative; }
+#page-setting .svg-container > svg { display: none; }
+#outResp { position:absolute; inset:0; width:100%; height:100%; touch-action:none; }
+#page-setting .mini-led { border-radius: 2px; }
