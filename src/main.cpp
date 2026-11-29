@@ -94,15 +94,7 @@ volatile int osc_buffer_out3[50] = {0};
 volatile int osc_buffer_out4[50] = {0};
 int fft_sample_count = 0;
 // --- Diagnostik I2S input (dicetak tiap detik di loop) ---
-volatile int g_rxPeakL = 0, g_rxPeakR = 0, g_rxLastBytes = 0, g_rxLastErr = 0;
-volatile uint32_t g_rxFrames = 0, g_rxErrCount = 0;
-volatile int32_t g_rxRawMin = 0, g_rxRawMax = 0;
-volatile uint32_t g_rxRawNonzero = 0;
-volatile int g_rxLegacy = -1;
-volatile uint32_t g_procMaxUs = 0, g_procOver = 0;
-volatile int32_t g_rxRaw0 = 0, g_rxRaw1 = 0, g_rxRaw2 = 0, g_rxRaw3 = 0;
 // Split-slot diagnostics: peak magnitude of signed upper/lower 16-bit halves, even/odd I2S slots.
-volatile int g_rxHiPeakEven = 0, g_rxHiPeakOdd = 0, g_rxLoPeakEven = 0, g_rxLoPeakOdd = 0;
 
 // ==========================================
 // FUNGSI FILTER & DSP
@@ -534,45 +526,12 @@ void audioProcessingTask(void *parameter) {
 
   while (true) {
     const esp_err_t readResult = i2s_channel_read(rx_handle, rx_raw_buf, sizeof(rx_raw_buf), &bytes_read, portMAX_DELAY);
-    g_rxLastBytes = (int)bytes_read; g_rxLastErr = (int)readResult;
     if (readResult != ESP_OK || bytes_read < 100 * 2 * sizeof(int32_t) || bytes_read > sizeof(rx_raw_buf)) {
-      g_rxErrCount++;
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
     }
 
-    // Capture raw PCM1808 slot statistics before converting to PCM16.
-    // This distinguishes a silent ADC/data-line from a sample-alignment bug.
     int rawSamples = (int)(bytes_read / sizeof(int32_t));
-    int32_t rawMin = INT32_MAX, rawMax = INT32_MIN;
-    uint32_t rawNonzero = 0;
-    int hiPeakEven = 0, hiPeakOdd = 0, loPeakEven = 0, loPeakOdd = 0;
-    for (int i = 0; i < rawSamples; ++i) {
-      const int32_t v = rx_raw_buf[i];
-      if (v < rawMin) rawMin = v;
-      if (v > rawMax) rawMax = v;
-      if (v != 0) ++rawNonzero;
-      const int hi = (int16_t)((uint32_t)v >> 16);
-      const int lo = (int16_t)((uint32_t)v & 0xFFFFU);
-      const int hiAbs = (hi == -32768) ? 32768 : abs(hi);
-      const int loAbs = (lo == -32768) ? 32768 : abs(lo);
-      if ((i & 1) == 0) {
-        if (hiAbs > hiPeakEven) hiPeakEven = hiAbs;
-        if (loAbs > loPeakEven) loPeakEven = loAbs;
-      } else {
-        if (hiAbs > hiPeakOdd) hiPeakOdd = hiAbs;
-        if (loAbs > loPeakOdd) loPeakOdd = loAbs;
-      }
-    }
-    g_rxHiPeakEven = hiPeakEven; g_rxHiPeakOdd = hiPeakOdd;
-    g_rxLoPeakEven = loPeakEven; g_rxLoPeakOdd = loPeakOdd;
-    g_rxRawMin = rawSamples ? rawMin : 0;
-    g_rxRawMax = rawSamples ? rawMax : 0;
-    g_rxRawNonzero = rawNonzero;
-    g_rxRaw0 = rawSamples > 0 ? rx_raw_buf[0] : 0;
-    g_rxRaw1 = rawSamples > 1 ? rx_raw_buf[1] : 0;
-    g_rxRaw2 = rawSamples > 2 ? rx_raw_buf[2] : 0;
-    g_rxRaw3 = rawSamples > 3 ? rx_raw_buf[3] : 0;
 
     // Count 32-bit channel slots, retain complete L/R pairs, then down-convert.
     int samples = rawSamples;
@@ -581,40 +540,15 @@ void audioProcessingTask(void *parameter) {
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
     }
-    // Deteksi susunan data: susunan lama (campuran 16/32 bit) punya kata genap
-    // dengan dua setengah identik. Susunan standar (semua 32 bit) tidak.
-    int eqHalves = 0, probe = 0;
-    for (int i = 0; i < samples && probe < 32; i += 2, ++probe) {
-      const uint32_t w = (uint32_t)rx_raw_buf[i];
-      if ((w >> 16) == (w & 0xFFFFU)) eqHalves++;
-    }
-    const bool legacyLayout = (probe > 0) && (eqHalves * 100 >= probe * 85);
-    g_rxLegacy = legacyLayout ? 1 : 0;
-    for (int i = 0; i < samples; ++i) {
-      const uint32_t w = (uint32_t)rx_raw_buf[i];
-      if (!legacyLayout) {
-        rx_buf[i] = (int16_t)(w >> 16);
-      } else if (i & 1) {
-        uint16_t r = (uint16_t)(w & 0xFFFFU);
-        const uint16_t t = r >> 8;
-        if (t == 0x7F || t == 0x80) r = (uint16_t)(r << 1);
-        rx_buf[i] = (int16_t)r;
-      } else {
-        rx_buf[i] = (int16_t)(w >> 16);
-      }
-    }
+    // PCM1808: 24 bit rata-kiri di slot 32 bit -> ambil 16 bit teratas.
+    for (int i = 0; i < samples; ++i) rx_buf[i] = (int16_t)((uint32_t)rx_raw_buf[i] >> 16);
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
     float master_linear = master_linear_cached;
     
     int64_t sumL = 0, sumR = 0;
-    int pkL = 0, pkR = 0;
     for (int i = 0; i < samples; i += 2) {
       sumL += (int64_t)rx_buf[i]*rx_buf[i]; sumR += (int64_t)rx_buf[i+1]*rx_buf[i+1];
-      int aL = abs((int)rx_buf[i]), aR = abs((int)rx_buf[i+1]);
-      if (aL > pkL) pkL = aL; if (aR > pkR) pkR = aR;
     }
-    const int64_t tProc0 = esp_timer_get_time();
-    g_rxPeakL = pkL; g_rxPeakR = pkR; g_rxFrames++;
     float rmsL = sqrt((float)sumL / (samples/2)) / 32768.0f;
     float rmsR = sqrt((float)sumR / (samples/2)) / 32768.0f;
     g_levelL = (rmsL > 0.001) ? constrain((int)(20 * log10(rmsL) + 60), 0, 100) : 0;
@@ -683,11 +617,6 @@ void audioProcessingTask(void *parameter) {
       }
     }
 
-    {
-      const uint32_t us = (uint32_t)(esp_timer_get_time() - tProc0);
-      if (us > g_procMaxUs) g_procMaxUs = us;
-      if (us > 9000) g_procOver++;   // batas blok 512 frame = 10666 us
-    }
     for (int i = 0; i < samples; ++i) {
       tx0_32[i] = ((int32_t)tx0_buf[i]) << 16;
       tx1_32[i] = ((int32_t)tx1_buf[i]) << 16;
@@ -778,13 +707,7 @@ void setup() {
   BLEDevice::init("DLMS_CUSTOM");
   BLEDevice::setMTU(247);
   BLEDevice::setPower(ESP_PWR_LVL_N3);  // daya BLE lebih rendah: kurangi lonjakan arus/noise ke audio  // agar notifikasi panjang (OSC/LEVEL) tidak terpotong
-  // KEAMANAN BLE DIMATIKAN SEMENTARA UNTUK UJI KONEKSI.
-  // Aktifkan lagi setelah koneksi stabil, dan GANTI PIN (jangan pakai PIN publik).
-  // BLESecurity *bleSecurity = new BLESecurity();
-  // bleSecurity->setAuthenticationMode(ESP_LE_AUTH_REQ_SC_MITM_BOND);
-  // bleSecurity->setCapability(ESP_IO_CAP_OUT);
-  // bleSecurity->setStaticPIN(482731);
-  // BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
+  // Keamanan BLE sengaja dimatikan: koneksi tanpa PIN/password (permintaan pengguna).
   BLEServer *pServer = BLEDevice::createServer();
   pServer->setCallbacks(new MyServerCallbacks());
   BLEService *pService = pServer->createService(SERVICE_UUID);
@@ -816,18 +739,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: DEBUG-I2S-TX32D (hemat CPU: PEQ 0dB dilewati, kompresor ringan)");
+  Serial.println("🔧 BUILD: FINAL-1 (TX32, tanpa log debug, BLE tanpa PIN)");
 }
 
-void loop() {
-  vTaskDelay(1000);
-  Serial.printf("[DBG] rxFrames=%u rxErr=%u lastErr=%d bytes=%d rawMin=%ld rawMax=%ld rawNZ=%u raw=%08lx,%08lx,%08lx,%08lx hiPk=%d,%d loPk=%d,%d peakL=%d peakR=%d lvIn=%d/%d lvOut=%d,%d,%d,%d gen=%d ble=%d legacy=%d procMaxUs=%lu over=%lu\n",
-    (unsigned)g_rxFrames, (unsigned)g_rxErrCount, g_rxLastErr, g_rxLastBytes,
-    (long)g_rxRawMin, (long)g_rxRawMax, (unsigned)g_rxRawNonzero,
-    (unsigned long)(uint32_t)g_rxRaw0, (unsigned long)(uint32_t)g_rxRaw1,
-    (unsigned long)(uint32_t)g_rxRaw2, (unsigned long)(uint32_t)g_rxRaw3,
-    g_rxHiPeakEven, g_rxHiPeakOdd, g_rxLoPeakEven, g_rxLoPeakOdd,
-    g_rxPeakL, g_rxPeakR, g_levelL, g_levelR, g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4,
-    (int)gen_type, (int)deviceConnected, (int)g_rxLegacy, (unsigned long)g_procMaxUs, (unsigned long)g_procOver);
-  g_procMaxUs = 0;
-}
+void loop() { vTaskDelay(1000); }
