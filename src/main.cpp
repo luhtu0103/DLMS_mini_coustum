@@ -80,6 +80,9 @@ float gen_phase = 0.0;
 float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=0;
 
 bool deviceConnected = false;
+volatile bool g_stateRequested = false;    // permintaan GET_STATE (dilayani di bleTxTask)
+volatile bool g_settingsDirty = false;     // ada perubahan yang belum disimpan ke NVS
+volatile uint32_t g_lastChangeMs = 0;
 BLECharacteristic *g_levelChar = nullptr;
 float *fft_buffer = NULL;
 float *window = NULL;
@@ -375,6 +378,10 @@ void notifyCurrentState() {
 // ==========================================
 class MyServerCallbacks: public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) { deviceConnected = true; Serial.println("✅ BLE Connected"); }
+  void onConnect(BLEServer* pServer, esp_ble_gatts_cb_param_t *param) {
+    // Interval 20-40 ms, tanpa slave latency, supervision timeout 6 detik: koneksi lebih tahan gangguan.
+    pServer->updateConnParams(param->connect.remote_bda, 0x10, 0x20, 0, 600);
+  }
   void onDisconnect(BLEServer* pServer) { deviceConnected = false; gen_type = 0; pServer->startAdvertising(); Serial.println("❌ BLE Disconnected; signal generator stopped"); }
 };
 
@@ -422,8 +429,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     }
     else if (cmd == "GET_STATE") {
       if (val != 1) return;
-      notifyCurrentState();
-      if (g_levelChar != nullptr) { g_levelChar->setValue("STATUS:STATE_DONE"); g_levelChar->notify(); }
+      g_stateRequested = true;   // dikirim dari bleTxTask, jangan menahan tugas BLE di callback ini
     }
     else if (cmd == "MASTER") { if (val < -60 || val > 0) return; master_volume = val; master_linear_cached = powf(10.0f, val / 20.0f); }
     else if (cmd == "ALL_BYPASS") { global_bypass = (val > 0); }
@@ -494,6 +500,11 @@ class MyCallbacks: public BLECharacteristicCallbacks {
           if (val > 0) { if (out->routing == 0) out->routing = 2; else out->routing = 1; }
           else { if (out->routing == 1) out->routing = 3; else if (out->routing == 2) out->routing = 0; }
       }
+    }
+    // Simpan otomatis ke NVS (ditunda) untuk semua perubahan pengaturan.
+    if (cmd != "SIG_GEN" && cmd != "SIG_FREQ" && cmd != "TONE_LEVEL" && cmd != "INFO" &&
+        cmd != "SAVE_TO_NVS" && cmd != "LOAD_FROM_NVS" && cmd != "GET_STATE") {
+      g_lastChangeMs = millis(); g_settingsDirty = true;
     }
   }
 };
@@ -630,6 +641,13 @@ void audioProcessingTask(void *parameter) {
 void bleTxTask(void *parameter) {
   char buf[256];
   while (true) {
+    if (g_stateRequested) {
+      g_stateRequested = false;
+      if (deviceConnected && g_levelChar) {
+        notifyCurrentState();
+        g_levelChar->setValue("STATUS:STATE_DONE"); g_levelChar->notify();
+      }
+    }
     if (deviceConnected && g_levelChar) {
       snprintf(buf, sizeof(buf), "LEVEL:IN_L:%d", g_levelL); g_levelChar->setValue(buf); g_levelChar->notify(); vTaskDelay(2);
       snprintf(buf, sizeof(buf), "LEVEL:IN_R:%d", g_levelR); g_levelChar->setValue(buf); g_levelChar->notify(); vTaskDelay(2);
@@ -706,7 +724,7 @@ void setup() {
   
   BLEDevice::init("DLMS_CUSTOM");
   BLEDevice::setMTU(247);
-  BLEDevice::setPower(ESP_PWR_LVL_N3);  // daya BLE lebih rendah: kurangi lonjakan arus/noise ke audio  // agar notifikasi panjang (OSC/LEVEL) tidak terpotong
+  // agar notifikasi panjang (OSC/LEVEL) tidak terpotong
   // Keamanan BLE sengaja dimatikan: koneksi tanpa PIN/password (permintaan pengguna).
   BLEServer *pServer = BLEDevice::createServer();
   pServer->setCallbacks(new MyServerCallbacks());
@@ -739,7 +757,13 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-1 (TX32, tanpa log debug, BLE tanpa PIN)");
+  Serial.println("🔧 BUILD: FINAL-2 (auto-save NVS, GET_STATE di bleTxTask, conn param)");
 }
 
-void loop() { vTaskDelay(1000); }
+void loop() {
+  vTaskDelay(pdMS_TO_TICKS(500));
+  if (g_settingsDirty && (millis() - g_lastChangeMs) > 3000) {
+    g_settingsDirty = false;
+    saveToNVS();
+  }
+}
