@@ -3,29 +3,53 @@ name: Build DLMS Firmware
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'platformio.ini'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Set up Python
-        uses: actions/setup-python@v5
+
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
-      
-      - name: Install PlatformIO
+          python-version: '3.11'
+
+      - name: Install tools
+        run: pip install -U platformio "esptool>=4.7,<5"
+
+      - name: Build firmware
+        run: pio run
+
+      - name: Merge into one flashable file
         run: |
-          pip install -U platformio
-      
-      - name: Build Firmware
-        run: |
-          pio run
-      
-      - name: Upload Binary
+          B=.pio/build/esp32s3
+          BOOT_APP0=$(find ~/.platformio -name boot_app0.bin | head -1)
+          ls -l $B/bootloader.bin $B/partitions.bin "$BOOT_APP0" $B/firmware.bin
+          python -m esptool --chip esp32s3 merge_bin \
+            -o firmware-merged.bin \
+            --flash_mode keep --flash_freq keep --flash_size keep \
+            0x0 $B/bootloader.bin \
+            0x8000 $B/partitions.bin \
+            0xe000 "$BOOT_APP0" \
+            0x10000 $B/firmware.bin
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: dlms-firmware
-          path: .pio/build/esp32s3/firmware.bin
+          path: firmware-merged.bin
+
+      - name: Publish release (download langsung dari HP)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fw-${{ github.run_number }}
+          name: Firmware build ${{ github.run_number }}
+          files: firmware-merged.bin
