@@ -537,12 +537,12 @@ void audioProcessingTask(void *parameter) {
       continue;
     }
     for (int i = 0; i < samples; ++i) {
-      // PCM1808 outputs 24-bit MSB-first I2S data. In Philips I2S format
-      // the MSB is delayed by one BCLK, so shift the 32-bit slot left by
-      // one bit before taking the signed top 16 bits for the DSP.
-      // Shift as unsigned to avoid signed-overflow undefined behavior.
-      const uint32_t aligned = (uint32_t)rx_raw_buf[i] << 1;
-      rx_buf[i] = (int16_t)(aligned >> 16);
+      // Pola terukur dari log perangkat (semua baris konsisten):
+      //   slot genap (kiri)  : 0xSSSSSSSS  -> sampel 16 bit ada di kedua setengah kata
+      //   slot ganjil (kanan): 0xXX00SSSS  -> sampel 16 bit ada di setengah bawah
+      // Jadi kiri = 16 bit atas, kanan = 16 bit bawah. TANPA geser bit.
+      const uint32_t w = (uint32_t)rx_raw_buf[i];
+      rx_buf[i] = (i & 1) ? (int16_t)(w & 0xFFFFU) : (int16_t)(w >> 16);
     }
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
     float master_linear = master_linear_cached;
@@ -692,7 +692,7 @@ void setup() {
   esp_err_t i2s0_tx_init_err = i2s0_new_err == ESP_OK ? i2s_channel_init_std_mode(tx0_handle, &std0_tx) : i2s0_new_err;
   esp_err_t i2s0_rx_enable_err = i2s0_rx_init_err == ESP_OK ? i2s_channel_enable(rx_handle) : i2s0_rx_init_err;
   esp_err_t i2s0_tx_enable_err = i2s0_tx_init_err == ESP_OK ? i2s_channel_enable(tx0_handle) : i2s0_tx_init_err;
-  Serial.printf("[I2S0 INIT] new=%s rx_init=%s tx_init=%s rx_enable=%s tx_enable=%s\\n",
+  Serial.printf("[I2S0 INIT] new=%s rx_init=%s tx_init=%s rx_enable=%s tx_enable=%s\n",
     esp_err_to_name(i2s0_new_err), esp_err_to_name(i2s0_rx_init_err), esp_err_to_name(i2s0_tx_init_err),
     esp_err_to_name(i2s0_rx_enable_err), esp_err_to_name(i2s0_tx_enable_err));
   
@@ -743,7 +743,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: DEBUG-I2S (MCLK=GPIO18, slot32, MTU247, BLE security OFF)");
+  Serial.println("🔧 BUILD: DEBUG-I2S-DECODE2 (L=hi16 slot genap, R=lo16 slot ganjil)");
 }
 
 void loop() {
