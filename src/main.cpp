@@ -51,6 +51,7 @@ typedef struct {
   biquad_t hpf; biquad_t lpf; biquad_t peq[3];
   float hst2[4]; float lst2[4];   // state tahap ke-2 filter 24 dB (x1,x2,y1,y2)
   float comp_level;               // detektor level kompresor
+  float comp_thr_lin, comp_thr_cached; // cache ambang linear (hemat log10f)
 } OutputChannel;
 
 OutputChannel out1, out2, out3, out4;
@@ -153,14 +154,26 @@ float processCompressor(float input, OutputChannel *out) {
   // berubah di frekuensi audio (penyebab distorsi/kresek).
   const float a = fabsf(input);
   out->comp_level = (a > out->comp_level) ? a : out->comp_level * 0.9995f;
-  float input_db = 20.0f * log10f(out->comp_level + 1e-6f);
+  if (out->comp_thr_lin <= 0.0f || out->comp_thresh != out->comp_thr_cached) {
+    out->comp_thr_cached = out->comp_thresh;
+    out->comp_thr_lin = powf(10.0f, out->comp_thresh / 20.0f);
+  }
   float gr_db = 0.0f;
-  if (input_db > out->comp_thresh) {
+  if (out->comp_level > out->comp_thr_lin) {   // log10f hanya dihitung saat di atas ambang
+    const float input_db = 20.0f * log10f(out->comp_level + 1e-6f);
     gr_db = (input_db - out->comp_thresh) * (1.0f - (1.0f / out->comp_ratio));
   }
   float coeff = (gr_db > out->comp_envelope) ? out->comp_attack_coeff : out->comp_release_coeff;
   out->comp_envelope = coeff * out->comp_envelope + (1.0f - coeff) * gr_db;
-  return input * expf(-out->comp_envelope * 0.11512925465f); // envelope changes per sample; use single-precision exp
+  if (out->comp_envelope < 0.01f) return input;   // reduksi < 0,01 dB: lewati expf
+  return input * expf(-out->comp_envelope * 0.11512925465f);
+}
+
+// Tahap PEQ: kalau gain 0 dB filter bersifat identitas, lewati hitungan (hemat CPU)
+// dan jaga state tetap mengikuti sinyal supaya tidak ada lonjakan saat gain dinaikkan.
+static inline float peqStage(float x, biquad_t *f, float gain_db) {
+  if (gain_db == 0.0f) { f->x1 = f->x2 = f->y1 = f->y2 = x; return x; }
+  return processBiquad(x, f);
 }
 
 float processOutputChannel(OutputChannel *out, float sigL, float sigR, float master_linear, int ch_idx) {
@@ -190,7 +203,7 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
 
     if (out->hpf_on) { o = processBiquad(o, &out->hpf); if (out->hpf_slope == 24) o = processBiquadSt(o, &out->hpf, out->hst2); }
     if (out->lpf_on) { o = processBiquad(o, &out->lpf); if (out->lpf_slope == 24) o = processBiquadSt(o, &out->lpf, out->lst2); }
-    o = processBiquad(o, &out->peq[0]); o = processBiquad(o, &out->peq[1]); o = processBiquad(o, &out->peq[2]);
+    o = peqStage(o, &out->peq[0], out->peq_gain[0]); o = peqStage(o, &out->peq[1], out->peq_gain[1]); o = peqStage(o, &out->peq[2], out->peq_gain[2]);
     o = processCompressor(o, out);
     if (out->limiter_on) { 
       float lim = out->limiter_linear; 
@@ -636,8 +649,8 @@ void audioProcessingTask(void *parameter) {
         if (++fft_sample_count == FFT_SIZE) { processFFT(); fft_sample_count = 0; }
       }
       
-      float sampL = inL.is_mute ? 0 : processBiquad(rawL * inL.gain_linear, &inL.peq);
-      float sampR = inR.is_mute ? 0 : processBiquad(rawR * inR.gain_linear, &inR.peq);
+      float sampL = inL.is_mute ? 0 : peqStage(rawL * inL.gain_linear, &inL.peq, inL.peq_gain);
+      float sampR = inR.is_mute ? 0 : peqStage(rawR * inR.gain_linear, &inR.peq, inR.peq_gain);
       
       float o1 = processOutputChannel(&out1, sampL, sampR, master_linear, 0);
       float o2 = processOutputChannel(&out2, sampL, sampR, master_linear, 1);
@@ -803,7 +816,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: DEBUG-I2S-TX32C (filter 24dB & kompresor diperbaiki)");
+  Serial.println("🔧 BUILD: DEBUG-I2S-TX32D (hemat CPU: PEQ 0dB dilewati, kompresor ringan)");
 }
 
 void loop() {
