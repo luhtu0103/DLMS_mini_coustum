@@ -21,6 +21,7 @@
 #define I2S0_WS   5
 #define I2S0_DIN  6
 #define I2S0_DOUT 7
+#define I2S0_MCLK 18   // ke pin SCK modul PCM1808 (wajib: PCM1808 butuh clock 12,288 MHz)
 #define I2S1_BCK  15
 #define I2S1_WS   16
 #define I2S1_DOUT 17
@@ -621,7 +622,9 @@ void setup() {
   i2s_chan_config_t cfg0 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
   i2s_std_config_t std0 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
-    .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
+    .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
+  // Slot 32 bit di bus (PCM1808/PCM5102A butuh 64 BCK per frame); data di buffer tetap 16 bit.
+  std0.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
   i2s_channel_init_std_mode(rx_handle, &std0); i2s_channel_init_std_mode(tx0_handle, &std0);
   i2s_channel_enable(rx_handle); i2s_channel_enable(tx0_handle);
   
@@ -629,6 +632,7 @@ void setup() {
   i2s_new_channel(&cfg1, &tx1_handle, NULL);
   i2s_std_config_t std1 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S1_BCK, .ws = (gpio_num_t)I2S1_WS, .dout = (gpio_num_t)I2S1_DOUT, .din = I2S_GPIO_UNUSED } };
+  std1.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
   i2s_channel_init_std_mode(tx1_handle, &std1); i2s_channel_enable(tx1_handle);
   
   BLEDevice::init("DLMS_CUSTOM");
