@@ -7,6 +7,12 @@ on:
       - 'src/**'
       - 'platformio.ini'
       - '.github/workflows/build.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'platformio.ini'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
@@ -48,6 +54,7 @@ jobs:
           path: firmware-merged.bin
 
       - name: Publish release (download langsung dari HP)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: fw-${{ github.run_number }}
