@@ -537,8 +537,12 @@ void audioProcessingTask(void *parameter) {
       continue;
     }
     for (int i = 0; i < samples; ++i) {
-      // PCM1808's 24-bit sample is left-justified in the 32-bit I2S slot.
-      rx_buf[i] = (int16_t)(rx_raw_buf[i] >> 16);
+      // PCM1808 outputs 24-bit MSB-first I2S data. In Philips I2S format
+      // the MSB is delayed by one BCLK, so shift the 32-bit slot left by
+      // one bit before taking the signed top 16 bits for the DSP.
+      // Shift as unsigned to avoid signed-overflow undefined behavior.
+      const uint32_t aligned = (uint32_t)rx_raw_buf[i] << 1;
+      rx_buf[i] = (int16_t)(aligned >> 16);
     }
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
     float master_linear = master_linear_cached;
