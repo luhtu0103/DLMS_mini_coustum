@@ -859,13 +859,11 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-7 (audio 24-bit penuh, 7 band PEQ + Q)");
+  Serial.println("🔧 BUILD: FINAL-8 (simpan hanya lewat tombol SIMPAN)");
 }
 
 void loop() {
   vTaskDelay(pdMS_TO_TICKS(500));
-  if (g_settingsDirty && (millis() - g_lastChangeMs) > 3000) {
-    g_settingsDirty = false;
-    saveToNVS();
-  }
+  // Simpan otomatis DIMATIKAN: penyimpanan ke NVS hanya lewat tombol SIMPAN di aplikasi (perintah SAVE_TO_NVS).
+  g_settingsDirty = false;
 }
