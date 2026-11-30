@@ -54,6 +54,8 @@ typedef struct {
   float sn_hpf[5], sn_lpf[5], sn_peq[PEQ_N][5];   // salinan koefisien per blok (tanpa lock per sampel)
   float hst2[4]; float lst2[4];   // state tahap ke-2 filter 24 dB (x1,x2,y1,y2)
   float comp_level;               // detektor level kompresor
+  bool gate_on; float gate_thresh; float gate_atk_coeff, gate_rel_coeff;   // noise gate
+  float gate_level, gate_gain, gate_thr_lin, gate_thr_cached; bool gate_open;
   float comp_thr_lin, comp_thr_cached; // cache ambang linear (hemat log10f)
 } OutputChannel;
 
@@ -168,6 +170,23 @@ static inline float bqStC(float x, const float *c, float *st) {
   return y;
 }
 
+// Noise gate: di bawah ambang suara ditutup (dengan fade halus, tanpa klik); histeresis 3 dB.
+static inline float processGate(float x, OutputChannel *o) {
+  if (!o->gate_on) return x;
+  const float a = fabsf(x);
+  o->gate_level = (a > o->gate_level) ? a : o->gate_level * 0.9995f;
+  if (o->gate_thr_lin <= 0.0f || o->gate_thresh != o->gate_thr_cached) {
+    o->gate_thr_cached = o->gate_thresh;
+    o->gate_thr_lin = powf(10.0f, o->gate_thresh / 20.0f);
+  }
+  if (!o->gate_open) { if (o->gate_level > o->gate_thr_lin) o->gate_open = true; }
+  else if (o->gate_level < o->gate_thr_lin * 0.708f) o->gate_open = false;
+  const float tgt = o->gate_open ? 1.0f : 0.0f;
+  const float c = (tgt > o->gate_gain) ? o->gate_atk_coeff : o->gate_rel_coeff;
+  o->gate_gain = c * o->gate_gain + (1.0f - c) * tgt;
+  return x * o->gate_gain;
+}
+
 float processCompressor(float input, OutputChannel *out) {
   if (!out->comp_on) return input;
   // Detektor puncak: naik instan, turun pelan (~40 ms) supaya penguatan tidak
@@ -213,7 +232,7 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
   
   if (!global_bypass) {
     // Saat filter/kompresor baru dinyalakan, isi state dengan nilai tunak agar tidak ada "krek".
-    static bool prevHpf[4], prevLpf[4], prevComp[4];
+    static bool prevHpf[4], prevLpf[4], prevComp[4], prevGate[4];
     if (out->hpf_on && !prevHpf[ch_idx]) {
       out->hpf.x1 = out->hpf.x2 = o; out->hpf.y1 = out->hpf.y2 = 0.0f;
       for (int k = 0; k < 4; ++k) out->hst2[k] = 0.0f;
@@ -223,11 +242,14 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
       out->lst2[0] = out->lst2[1] = out->lst2[2] = out->lst2[3] = o;
     }
     if (out->comp_on && !prevComp[ch_idx]) { out->comp_envelope = 0.0f; out->comp_level = fabsf(o); }
+    if (out->gate_on && !prevGate[ch_idx]) { out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = fabsf(o); }
+    prevGate[ch_idx] = out->gate_on;
     prevHpf[ch_idx] = out->hpf_on; prevLpf[ch_idx] = out->lpf_on; prevComp[ch_idx] = out->comp_on;
 
     if (out->hpf_on) { o = bqC(o, out->sn_hpf, &out->hpf); if (out->hpf_slope == 24) o = bqStC(o, out->sn_hpf, out->hst2); }
     if (out->lpf_on) { o = bqC(o, out->sn_lpf, &out->lpf); if (out->lpf_slope == 24) o = bqStC(o, out->sn_lpf, out->lst2); }
     for (int j = 0; j < PEQ_N; ++j) o = peqStageC(o, &out->peq[j], out->sn_peq[j], out->peq_gain[j]);
+    o = processGate(o, out);
     o = processCompressor(o, out);
     if (out->limiter_on) { 
       float lim = out->limiter_linear; 
@@ -293,6 +315,10 @@ bool saveToNVS() {
     preferences.putFloat((p + "comp_r").c_str(), out->comp_ratio);
     preferences.putFloat((p + "comp_a").c_str(), out->comp_attack_coeff);
     preferences.putFloat((p + "comp_rel").c_str(), out->comp_release_coeff);
+    preferences.putBool((p + "gate_on").c_str(), out->gate_on);
+    preferences.putFloat((p + "gate_t").c_str(), out->gate_thresh);
+    preferences.putFloat((p + "gate_a").c_str(), out->gate_atk_coeff);
+    preferences.putFloat((p + "gate_rel").c_str(), out->gate_rel_coeff);
   }
   preferences.putFloat("inL_gain", inL.gain_db);
   preferences.putBool("inL_mute", inL.is_mute);
@@ -354,6 +380,11 @@ bool loadFromNVS() {
       out->comp_attack_coeff = safeNvsFloat(preferences.getFloat((p + "comp_a").c_str(), out->comp_attack_coeff), out->comp_attack_coeff, 0.0f, 1.0f);
       out->comp_release_coeff = safeNvsFloat(preferences.getFloat((p + "comp_rel").c_str(), out->comp_release_coeff), out->comp_release_coeff, 0.0f, 1.0f);
       out->comp_envelope = 0.0f;
+      out->gate_on = preferences.getBool((p + "gate_on").c_str(), out->gate_on);
+      out->gate_thresh = safeNvsFloat(preferences.getFloat((p + "gate_t").c_str(), out->gate_thresh), out->gate_thresh, -80.0f, -20.0f);
+      out->gate_atk_coeff = safeNvsFloat(preferences.getFloat((p + "gate_a").c_str(), out->gate_atk_coeff), out->gate_atk_coeff, 0.0f, 1.0f);
+      out->gate_rel_coeff = safeNvsFloat(preferences.getFloat((p + "gate_rel").c_str(), out->gate_rel_coeff), out->gate_rel_coeff, 0.0f, 1.0f);
+      out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = 0.0f; out->gate_thr_lin = 0.0f;
     }
     inL.gain_db = safeNvsFloat(preferences.getFloat("inL_gain", inL.gain_db), inL.gain_db, -20.0f, 20.0f);
     inL.gain_linear = powf(10.0f, inL.gain_db / 20.0f);
@@ -397,6 +428,10 @@ void notifyCurrentState() {
     float atk = o->comp_attack_coeff > 0.0f && o->comp_attack_coeff < 1.0f ? -1.0f/(logf(o->comp_attack_coeff)*48.0f) : 10.0f;
     float rel = o->comp_release_coeff > 0.0f && o->comp_release_coeff < 1.0f ? -1.0f/(logf(o->comp_release_coeff)*48.0f) : 200.0f;
     notifyStatePacket(group,"CA",constrain((int)lroundf(atk),1,100)); notifyStatePacket(group,"CE",constrain((int)lroundf(rel),50,1000));
+    notifyStatePacket(group,"GO",o->gate_on); notifyStatePacket(group,"GT",o->gate_thresh);
+    { float ga = o->gate_atk_coeff > 0.0f && o->gate_atk_coeff < 1.0f ? -1.0f/(logf(o->gate_atk_coeff)*48.0f) : 5.0f;
+      float gr = o->gate_rel_coeff > 0.0f && o->gate_rel_coeff < 1.0f ? -1.0f/(logf(o->gate_rel_coeff)*48.0f) : 150.0f;
+      notifyStatePacket(group,"GA",constrain((int)lroundf(ga),1,50)); notifyStatePacket(group,"GE",constrain((int)lroundf(gr),20,1000)); }
     notifyStatePacket(group,"MU",o->is_mute); notifyStatePacket(group,"PH",o->phase_180); notifyStatePacket(group,"RT",o->routing);
   }
   notifyStatePacket("IL","GF",inL.gain_db); notifyStatePacket("IL","PF",inL.peq_freq); notifyStatePacket("IL","PG",inL.peq_gain); notifyStatePacket("IL","MU",inL.is_mute);
@@ -487,11 +522,13 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       if (p == "DELAY" && (val < 0 || val > 10)) return;
       if ((p.endsWith("FREQ")) && (val < 20 || val > 20000)) return;
       if ((p.startsWith("PEQ") && p.endsWith("GAIN")) && (val < -15 || val > 15)) return;
+      if (p == "GATE_THRESH" && (val < -80 || val > -20)) return;
+      if ((p == "GATE_ATK" && (val < 1 || val > 50)) || (p == "GATE_REL" && (val < 20 || val > 1000))) return;
       if (p == "COMP_THRESH" && (val < -60 || val > 0)) return;
       if (p == "COMP_RATIO" && (val < 1 || val > 20)) return;
       if ((p == "COMP_ATK" && (val < 1 || val > 100)) || (p == "COMP_REL" && (val < 50 || val > 1000))) return;
       if (p == "LIMIT" && (val < -20 || val > 0)) return;
-      if ((p == "HPF_ON" || p == "LPF_ON" || p == "COMP_ON" || p == "LIMIT_ON" || p == "MUTE" || p == "PHASE") && val != 0 && val != 1) return;
+      if ((p == "HPF_ON" || p == "LPF_ON" || p == "COMP_ON" || p == "GATE_ON" || p == "LIMIT_ON" || p == "MUTE" || p == "PHASE") && val != 0 && val != 1) return;
       if (p == "ROUTING" && (val < 0 || val > 3 || floorf(val) != val)) return;
 
       if (p == "GAIN") { out->gain_db = val; out->gain_linear = powf(10.0f, val / 20.0f); }
@@ -515,6 +552,10 @@ class MyCallbacks: public BLECharacteristicCallbacks {
         out->peq_q[j] = val;
         calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]);
       }
+      else if (p == "GATE_ON") out->gate_on = (val > 0);
+      else if (p == "GATE_THRESH") out->gate_thresh = val;
+      else if (p == "GATE_ATK") out->gate_atk_coeff = expf(-1.0f / (val * 48.0f));
+      else if (p == "GATE_REL") out->gate_rel_coeff = expf(-1.0f / (val * 48.0f));
       else if (p == "COMP_ON") out->comp_on = (val > 0);
       else if (p == "COMP_THRESH") out->comp_thresh = val;
       else if (p == "COMP_RATIO") out->comp_ratio = val;
@@ -843,6 +884,7 @@ void setup() {
     OutputChannel *out = (i==1)?&out1:(i==2)?&out2:(i==3)?&out3:&out4;
     out->delay_ms = 0.0f; out->hpf_slope = 24; out->lpf_slope = 24; out->comp_on = false; out->comp_thresh = -20.0f; out->comp_ratio = 4.0f;
     out->gain_db = 0.0f; out->gain_linear = 1.0f; out->limiter_thresh = 0.0f; out->limiter_linear = 1.0f;
+    out->gate_on = false; out->gate_thresh = -60.0f; out->gate_atk_coeff = expf(-1.0f / (5.0f * 48.0f)); out->gate_rel_coeff = expf(-1.0f / (150.0f * 48.0f)); out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = 0.0f; out->gate_thr_lin = 0.0f; out->gate_thr_cached = 0.0f;
     out->comp_attack_coeff = expf(-1.0f / (10.0 * 48.0f)); out->comp_release_coeff = expf(-1.0f / (200.0 * 48.0f));
     calcBiquadHighpass(&out->hpf, 20, 0.707); calcBiquadLowpass(&out->lpf, 20000, 0.707);
     { const float df[PEQ_N] = {100.0f, 1000.0f, 5000.0f, 250.0f, 2000.0f, 8000.0f, 12000.0f}; for (int j = 0; j < PEQ_N; ++j) out->peq_freq[j] = df[j]; }
@@ -859,7 +901,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-8 (simpan hanya lewat tombol SIMPAN)");
+  Serial.println("🔧 BUILD: FINAL-9 (noise gate)");
 }
 
 void loop() {
