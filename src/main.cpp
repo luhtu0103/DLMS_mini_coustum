@@ -45,7 +45,7 @@ typedef struct {
 typedef struct {
   bool hpf_on; int hpf_slope; float hpf_freq;
   bool lpf_on; int lpf_slope; float lpf_freq;
-  float peq_freq[PEQ_N]; float peq_gain[PEQ_N];
+  float peq_freq[PEQ_N]; float peq_gain[PEQ_N]; float peq_q[PEQ_N];
   float gain_db; float gain_linear; float delay_ms; bool is_mute; bool phase_180;
   int routing; bool limiter_on; float limiter_thresh; float limiter_linear;
   bool comp_on; float comp_thresh; float comp_ratio;
@@ -286,6 +286,7 @@ bool saveToNVS() {
       String k = String(j + 1);
       preferences.putFloat((p + "peqf" + k).c_str(), out->peq_freq[j]);
       preferences.putFloat((p + "pegg" + k).c_str(), out->peq_gain[j]);
+      preferences.putFloat((p + "peqq" + k).c_str(), out->peq_q[j]);
     }
     preferences.putBool((p + "comp_on").c_str(), out->comp_on);
     preferences.putFloat((p + "comp_t").c_str(), out->comp_thresh);
@@ -342,7 +343,8 @@ bool loadFromNVS() {
         String k = String(j + 1);
         out->peq_freq[j] = safeNvsFloat(preferences.getFloat((p + "peqf" + k).c_str(), out->peq_freq[j]), out->peq_freq[j], 20.0f, 20000.0f);
         out->peq_gain[j] = safeNvsFloat(preferences.getFloat((p + "pegg" + k).c_str(), out->peq_gain[j]), out->peq_gain[j], -15.0f, 15.0f);
-        calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], 1.0f);
+        out->peq_q[j] = safeNvsFloat(preferences.getFloat((p + "peqq" + k).c_str(), out->peq_q[j]), out->peq_q[j], 0.3f, 10.0f);
+        calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]);
       }
       calcBiquadHighpass(&out->hpf, out->hpf_freq, 0.707f);
       calcBiquadLowpass(&out->lpf, out->lpf_freq, 0.707f);
@@ -387,7 +389,7 @@ void notifyCurrentState() {
     OutputChannel *o = outs[i]; char group[4]; snprintf(group, sizeof(group), "O%d", i + 1);
     notifyStatePacket(group,"HO",o->hpf_on); notifyStatePacket(group,"HF",o->hpf_freq); notifyStatePacket(group,"HS",o->hpf_slope);
     notifyStatePacket(group,"LO",o->lpf_on); notifyStatePacket(group,"LF",o->lpf_freq); notifyStatePacket(group,"LS",o->lpf_slope);
-    for (int j = 0; j < PEQ_N; j++) { char kf[4], kg[4]; snprintf(kf,sizeof(kf),"P%dF",j+1); snprintf(kg,sizeof(kg),"P%dG",j+1); notifyStatePacket(group,kf,o->peq_freq[j]); notifyStatePacket(group,kg,o->peq_gain[j]); }
+    for (int j = 0; j < PEQ_N; j++) { char kf[4], kg[4]; snprintf(kf,sizeof(kf),"P%dF",j+1); snprintf(kg,sizeof(kg),"P%dG",j+1); notifyStatePacket(group,kf,o->peq_freq[j]); notifyStatePacket(group,kg,o->peq_gain[j]); char kq[4]; snprintf(kq,sizeof(kq),"P%dQ",j+1); notifyStatePacket(group,kq,o->peq_q[j]); }
     notifyStatePacket(group,"GF",o->gain_db); notifyStatePacket(group,"DY",o->delay_ms);
     notifyStatePacket(group,"LM",o->limiter_on); notifyStatePacket(group,"LT",o->limiter_thresh);
     notifyStatePacket(group,"CO",o->comp_on); notifyStatePacket(group,"CT",o->comp_thresh); notifyStatePacket(group,"CR",o->comp_ratio);
@@ -505,7 +507,13 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       else if (p.startsWith("PEQ") && p.length() == 8 && p[3] >= '1' && p[3] < '1' + PEQ_N && (p.endsWith("FREQ") || p.endsWith("GAIN"))) {
         const int j = p[3] - '1';
         if (p.endsWith("FREQ")) out->peq_freq[j] = val; else out->peq_gain[j] = val;
-        calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], 1.0);
+        calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]);
+      }
+      else if (p.startsWith("PEQ") && p.length() == 5 && p[4] == 'Q' && p[3] >= '1' && p[3] < '1' + PEQ_N) {
+        if (val < 0.3f || val > 10.0f) return;
+        const int j = p[3] - '1';
+        out->peq_q[j] = val;
+        calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]);
       }
       else if (p == "COMP_ON") out->comp_on = (val > 0);
       else if (p == "COMP_THRESH") out->comp_thresh = val;
@@ -831,7 +839,7 @@ void setup() {
     out->comp_attack_coeff = expf(-1.0f / (10.0 * 48.0f)); out->comp_release_coeff = expf(-1.0f / (200.0 * 48.0f));
     calcBiquadHighpass(&out->hpf, 20, 0.707); calcBiquadLowpass(&out->lpf, 20000, 0.707);
     { const float df[PEQ_N] = {100.0f, 1000.0f, 5000.0f, 250.0f, 2000.0f, 8000.0f, 12000.0f}; for (int j = 0; j < PEQ_N; ++j) out->peq_freq[j] = df[j]; }
-    for(int j=0; j<PEQ_N; j++) { out->peq_gain[j] = 0.0f; calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], 1.0); }
+    for(int j=0; j<PEQ_N; j++) { out->peq_gain[j] = 0.0f; out->peq_q[j] = 1.0f; calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]); }
   }
   inL.gain_db = 0.0f; inL.gain_linear = 1.0f; inL.is_mute = false; inL.peq_freq = 1000.0f; inL.peq_gain = 0.0f;
   inR.gain_db = 0.0f; inR.gain_linear = 1.0f; inR.is_mute = false; inR.peq_freq = 1000.0f; inR.peq_gain = 0.0f;
@@ -844,7 +852,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-5 (7 band PEQ, anti-krek)");
+  Serial.println("🔧 BUILD: FINAL-6 (7 band PEQ + Q, anti-krek)");
 }
 
 void loop() {
