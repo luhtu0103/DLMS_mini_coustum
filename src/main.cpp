@@ -33,7 +33,7 @@ i2s_chan_handle_t tx1_handle = NULL;
 
 #define SAMPLE_RATE 48000.0f
 #define FFT_SIZE 1024
-#define MAX_DELAY_SAMPLES 512
+#define MAX_DELAY_SAMPLES 2400   // 50 ms @ 48 kHz
 
 typedef struct {
   float b0, b1, b2, a1, a2;
@@ -257,13 +257,17 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
     }
   }
   
-  int delay_samples = (int)(out->delay_ms * 48.0f);
-  if (delay_samples > 0) {
-    if (delay_samples >= MAX_DELAY_SAMPLES) delay_samples = MAX_DELAY_SAMPLES - 1;
-    delay_line[ch_idx][delay_write_pos[ch_idx]] = o;
-    int read_pos = (delay_write_pos[ch_idx] - delay_samples + MAX_DELAY_SAMPLES) % MAX_DELAY_SAMPLES;
-    o = delay_line[ch_idx][read_pos];
-    delay_write_pos[ch_idx] = (delay_write_pos[ch_idx] + 1) % MAX_DELAY_SAMPLES;
+  // Delay maks 50 ms. Buffer selalu terisi supaya tidak ada suara lama saat delay dinaikkan.
+  {
+    int &wp = delay_write_pos[ch_idx];
+    delay_line[ch_idx][wp] = o;
+    int delay_samples = (int)(out->delay_ms * 48.0f + 0.5f);
+    if (delay_samples > MAX_DELAY_SAMPLES - 1) delay_samples = MAX_DELAY_SAMPLES - 1;
+    if (delay_samples > 0) {
+      int rp = wp - delay_samples; if (rp < 0) rp += MAX_DELAY_SAMPLES;
+      o = delay_line[ch_idx][rp];
+    }
+    if (++wp >= MAX_DELAY_SAMPLES) wp = 0;
   }
   
   if (out->phase_180) o = -o;
@@ -354,7 +358,7 @@ bool loadFromNVS() {
       out->phase_180 = preferences.getBool((p + "phase").c_str(), out->phase_180);
       out->gain_db = safeNvsFloat(preferences.getFloat((p + "gain").c_str(), out->gain_db), out->gain_db, -60.0f, 12.0f);
       out->gain_linear = powf(10.0f, out->gain_db / 20.0f);
-      out->delay_ms = safeNvsFloat(preferences.getFloat((p + "delay").c_str(), out->delay_ms), out->delay_ms, 0.0f, 10.0f);
+      out->delay_ms = safeNvsFloat(preferences.getFloat((p + "delay").c_str(), out->delay_ms), out->delay_ms, 0.0f, 50.0f);
       out->routing = constrain(preferences.getInt((p + "routing").c_str(), out->routing), 0, 3);
       out->limiter_on = preferences.getBool((p + "lim_on").c_str(), out->limiter_on);
       out->limiter_thresh = safeNvsFloat(preferences.getFloat((p + "lim_t").c_str(), out->limiter_thresh), out->limiter_thresh, -20.0f, 0.0f);
@@ -519,7 +523,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       String p = cmd.substring(5);
       // Enforce physical/UI ranges on every output parameter.
       if (p == "GAIN" && (val < -60 || val > 12)) return;
-      if (p == "DELAY" && (val < 0 || val > 10)) return;
+      if (p == "DELAY" && (val < 0 || val > 50)) return;
       if ((p.endsWith("FREQ")) && (val < 20 || val > 20000)) return;
       if ((p.startsWith("PEQ") && p.endsWith("GAIN")) && (val < -15 || val > 15)) return;
       if (p == "GATE_THRESH" && (val < -80 || val > -20)) return;
@@ -901,7 +905,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-9 (noise gate)");
+  Serial.println("🔧 BUILD: FINAL-10 (delay 50 ms)");
 }
 
 void loop() {
