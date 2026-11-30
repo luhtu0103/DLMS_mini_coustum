@@ -590,20 +590,28 @@ void processOutputSpectra() {
   }
 }
 
-// Konversi float -> PCM16 dengan soft-clip. Sebelumnya float di-cast ke int16 SEBELUM
-// dibatasi, sehingga puncak > 1.0 "membungkus" (wrap) dan terdengar sebagai krek-krek.
-static inline int16_t toPcm16(float x) {
+// Soft-clip: float di atas 0.89 dilengkungkan halus (bukan wrap / potong keras).
+// Dulu float di-cast ke int16 SEBELUM dibatasi sehingga puncak > 1.0 "membungkus" (krek-krek).
+static inline float softClip(float x) {
   const float KNEE = 0.89f;
   float ax = fabsf(x);
   if (ax > KNEE) {
-    const float over = (ax - KNEE) * (1.0f / (1.0f - KNEE));          // 0..~
-    const float t = (over > 6.0f) ? 1.0f : tanhf(over);              // 0..1
+    const float over = (ax - KNEE) * (1.0f / (1.0f - KNEE));
+    const float t = (over > 6.0f) ? 1.0f : tanhf(over);
     ax = KNEE + (0.9995f - KNEE) * t;
-    x = (x < 0.0f) ? -ax : ax;
+    return (x < 0.0f) ? -ax : ax;
   }
-  int v = (int)(x * 32767.0f);
+  return x;
+}
+static inline int16_t toPcm16(float x) {           // hanya untuk meter / osiloskop
+  int v = (int)(softClip(x) * 32767.0f);
   if (v > 32767) v = 32767; if (v < -32768) v = -32768;
   return (int16_t)v;
+}
+static inline int32_t toPcm32(float x) {           // resolusi 24-bit penuh ke DAC (kiri-rata di slot 32 bit)
+  int32_t v = (int32_t)(softClip(x) * 8388607.0f);
+  if (v > 8388607) v = 8388607; if (v < -8388608) v = -8388608;
+  return (int32_t)((uint32_t)v << 8);
 }
 
 void audioProcessingTask(void *parameter) {
@@ -649,8 +657,9 @@ void audioProcessingTask(void *parameter) {
     snapshotCoeffs(&out1); snapshotCoeffs(&out2); snapshotCoeffs(&out3); snapshotCoeffs(&out4);
     int64_t sumO1=0, sumO2=0, sumO3=0, sumO4=0;
     for (int i = 0; i < samples; i += 2) {
-      float rawL = rx_buf[i] / 32768.0f;
-      float rawR = rx_buf[i+1] / 32768.0f;
+      // Resolusi penuh 24-bit dari PCM1808 (sebelumnya dipotong ke 16-bit -> desis/kasar di volume kecil).
+      float rawL = (float)(rx_raw_buf[i] >> 8) * (1.0f / 8388608.0f);
+      float rawR = (float)(rx_raw_buf[i+1] >> 8) * (1.0f / 8388608.0f);
       
       if (gen_type == 1) {
         float white = (random(0, 65535) / 32767.5f) - 1.0f;
@@ -692,6 +701,8 @@ void audioProcessingTask(void *parameter) {
       tx0_buf[i+1] = toPcm16(o2);
       tx1_buf[i] = toPcm16(o3);
       tx1_buf[i+1] = toPcm16(o4);
+      tx0_32[i] = toPcm32(o1); tx0_32[i+1] = toPcm32(o2);
+      tx1_32[i] = toPcm32(o3); tx1_32[i+1] = toPcm32(o4);
       
       sumO1 += (int64_t)tx0_buf[i]*tx0_buf[i]; sumO2 += (int64_t)tx0_buf[i+1]*tx0_buf[i+1];
       sumO3 += (int64_t)tx1_buf[i]*tx1_buf[i]; sumO4 += (int64_t)tx1_buf[i+1]*tx1_buf[i+1];
@@ -714,10 +725,6 @@ void audioProcessingTask(void *parameter) {
       }
     }
 
-    for (int i = 0; i < samples; ++i) {
-      tx0_32[i] = ((int32_t)tx0_buf[i]) << 16;
-      tx1_32[i] = ((int32_t)tx1_buf[i]) << 16;
-    }
     const size_t txBytes = (size_t)samples * sizeof(int32_t);
     i2s_channel_write(tx0_handle, tx0_32, txBytes, &bytes_written, portMAX_DELAY);
     i2s_channel_write(tx1_handle, tx1_32, txBytes, &bytes_written, portMAX_DELAY);
@@ -852,7 +859,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-6 (7 band PEQ + Q, anti-krek)");
+  Serial.println("🔧 BUILD: FINAL-7 (audio 24-bit penuh, 7 band PEQ + Q)");
 }
 
 void loop() {
