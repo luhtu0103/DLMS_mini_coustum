@@ -86,11 +86,27 @@ jobs:
           mkdir -p ~/.android
           base64 -d scripts/debug.keystore.b64 > ~/.android/debug.keystore
 
-      - name: Build debug APK
+      - name: Simpan cache Gradle (kurangi unduhan dari Maven)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Build debug APK (otomatis coba lagi bila server Maven membatasi, error 429)
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug --no-daemon
+          for i in 1 2 3 4; do
+            echo "Percobaan build ke-$i"
+            if ./gradlew assembleDebug --no-daemon; then exit 0; fi
+            echo "Gagal, tunggu 60 detik lalu coba lagi..."
+            sleep 60
+          done
+          exit 1
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
