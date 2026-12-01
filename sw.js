@@ -1,11 +1,12 @@
 // DLMS Mini Service Worker
-const CACHE_NAME = 'dlms-v29';
+const CACHE_NAME = 'dlms-v30';
 const BASE_PATH = '/DLMS_mini_coustum/';
 const ASSETS = [
   BASE_PATH,
   BASE_PATH + 'index.html',
   BASE_PATH + 'style.css?v=20261201',
   BASE_PATH + 'script.js?v=20261201',
+  BASE_PATH + 'music.js?v=20261201',
   BASE_PATH + 'manifest.json'
 ];
 self.addEventListener('install', event => {
