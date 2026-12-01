@@ -1,6 +1,7 @@
-/* DLMS Mini - Pemutar YouTube mengambang.
- * Pemutar hidup di luar semua halaman (.page), jadi musik terus berputar
- * saat pindah ke halaman OUT, INPUT, SYSTEM, dst. Tombol 🎵 membuka/menutup panel.
+/* DLMS Mini - Halaman YouTube (dibuka dari tombol YOUTUBE di dashboard).
+ * Halaman ini hidup di luar semua halaman (.page), jadi musik terus berputar
+ * saat pindah ke halaman OUT, INPUT, SYSTEM, dst. Saat musik main dan halaman
+ * ditutup, tombol 🎵 di bagian atas halaman INPUT dan OUT membuka halaman ini lagi.
  * Audio mengikuti keluaran HP (mis. Bluetooth A2DP ke mixer). BLE ke ESP32 tidak disentuh.
  */
 (function () {
@@ -14,6 +15,7 @@
   var isPlaying = false;
   var panelOpen = false;
   var el = {};
+  var headBtns = [];
 
   // <parse>
   function parseYT(text) {
@@ -60,47 +62,39 @@
   function injectUI() {
     var css = document.createElement('style');
     css.textContent =
-      '#dlms-music-fab{position:fixed;right:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));width:42px;height:42px;' +
-      'border-radius:50%;border:1px solid var(--neon-blue,#00e5ff);background:rgba(13,22,39,.92);color:var(--neon-blue,#00e5ff);' +
-      'font-size:20px;line-height:40px;text-align:center;padding:0;z-index:9998;cursor:pointer;opacity:.85}' +
-      '#dlms-music-fab.playing{border-color:var(--neon-green,#00ff88);color:var(--neon-green,#00ff88);box-shadow:0 0 10px var(--neon-green,#00ff88)}' +
-      '#dlms-music-panel{position:fixed;left:0;right:0;bottom:0;z-index:9999;box-sizing:border-box;padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px));' +
-      'background:var(--panel-bg,#0d1627);border-top:1px solid var(--neon-blue,#00e5ff);color:#fff;font-family:inherit;' +
-      'transform:translateY(110%);transition:transform .2s ease-in-out;pointer-events:none}' +
-      '#dlms-music-panel.open{transform:translateY(0);pointer-events:auto}' +
-      '#dlms-music-panel .mp-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px;font-weight:bold;color:var(--neon-blue,#00e5ff)}' +
-      '#dlms-music-panel .mp-row{display:flex;gap:6px;margin-bottom:6px}' +
-      '#dlms-music-panel input{flex:1;min-width:0;background:#050a14;color:#fff;border:1px solid #1a2a40;border-radius:4px;padding:7px;font-size:13px}' +
-      '#dlms-music-panel button{background:transparent;color:var(--neon-green,#00ff88);border:1px solid var(--neon-green,#00ff88);border-radius:4px;padding:7px 10px;font-size:12px;font-weight:bold;cursor:pointer}' +
-      '#dlms-music-panel button.mp-x{color:var(--neon-red,#ff0033);border-color:var(--neon-red,#ff0033)}' +
-      '#dlms-music-panel .mp-video{position:relative;width:min(100%,56vh);aspect-ratio:16/9;margin:0 auto 6px;background:#000}' +
+      '.mp-head-btn{flex-shrink:0;margin-left:4px;background:var(--panel-bg,#0d1627);color:var(--neon-blue,#00e5ff);border:1px solid var(--neon-blue,#00e5ff);' +
+      'padding:3px 8px;border-radius:4px;font-size:12px;line-height:1.2;cursor:pointer}' +
+      '#page-setting .mp-head-btn{border-radius:14px}' +
+      '.mp-head-btn.playing{color:var(--neon-green,#00ff88);border-color:var(--neon-green,#00ff88);box-shadow:0 0 6px var(--neon-green,#00ff88)}' +
+      '#dlms-music-panel{position:fixed;inset:0;z-index:9999;box-sizing:border-box;display:flex;flex-direction:column;overflow-y:auto;' +
+      'padding:calc(4px + env(safe-area-inset-top,0px)) 8px calc(8px + env(safe-area-inset-bottom,0px));' +
+      'background:var(--bg-dark,#050a14);color:#fff;transform:translateX(100%);transition:transform .2s ease-in-out;pointer-events:none}' +
+      '#dlms-music-panel.open{transform:translateX(0);pointer-events:auto}' +
+      '#dlms-music-panel .mp-row{display:flex;gap:6px;margin-bottom:8px;flex-shrink:0}' +
+      '#dlms-music-panel input{flex:1;min-width:0;background:var(--panel-bg,#0d1627);color:#fff;border:1px solid #1a2a40;border-radius:4px;padding:9px;font-size:14px}' +
+      '#dlms-music-panel .mp-btn{flex:1;background:transparent;color:var(--neon-green,#00ff88);border:1px solid var(--neon-green,#00ff88);border-radius:4px;padding:9px 4px;font-size:12px;font-weight:bold;cursor:pointer}' +
+      '#dlms-music-panel .mp-video{position:relative;width:min(100%,calc(62vh * 16 / 9));aspect-ratio:16/9;margin:0 auto 8px;background:#000;flex-shrink:0}' +
       '#dlms-music-panel .mp-video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}' +
-      '#dlms-music-panel .mp-status{min-height:16px;font-size:11px;color:var(--text-dim,#8ab4f8)}';
+      '#dlms-music-panel .mp-status{min-height:16px;font-size:12px;color:var(--text-dim,#8ab4f8)}' +
+      '#dlms-music-panel .mp-note{margin-top:10px;font-size:11px;color:var(--text-dim,#8ab4f8);line-height:1.4}';
     document.head.appendChild(css);
-
-    var fab = document.createElement('button');
-    fab.id = 'dlms-music-fab';
-    fab.type = 'button';
-    fab.textContent = '🎵';
-    fab.setAttribute('aria-label', 'Pemutar musik');
-    fab.addEventListener('click', function () { setPanel(!panelOpen); });
 
     var panel = document.createElement('div');
     panel.id = 'dlms-music-panel';
     panel.innerHTML =
-      '<div class="mp-head"><span>🎵 PEMUTAR YOUTUBE</span><button type="button" class="mp-x" id="mp-close">✕ TUTUP</button></div>' +
+      '<div class="sub-page-header"><button type="button" class="back-btn" id="mp-close">⬅ KEMBALI</button>' +
+      '<div class="sub-page-title">▶ YOUTUBE</div><span style="width:70px"></span></div>' +
       '<div class="mp-row"><input id="mp-url" type="text" inputmode="url" autocomplete="off" placeholder="Tempel link atau ID YouTube"></div>' +
-      '<div class="mp-row"><button type="button" id="mp-play">▶ PUTAR</button>' +
-      '<button type="button" id="mp-toggle">⏯ JEDA</button>' +
-      '<button type="button" id="mp-stop">⏹ STOP</button>' +
-      '<button type="button" id="mp-ext">↗ YOUTUBE</button></div>' +
+      '<div class="mp-row"><button type="button" class="mp-btn" id="mp-play">▶ PUTAR</button>' +
+      '<button type="button" class="mp-btn" id="mp-toggle">⏯ JEDA</button>' +
+      '<button type="button" class="mp-btn" id="mp-stop">⏹ STOP</button>' +
+      '<button type="button" class="mp-btn" id="mp-ext">↗ YOUTUBE</button></div>' +
       '<div class="mp-video"><div id="mp-slot"></div></div>' +
-      '<div class="mp-status" id="mp-status"></div>';
+      '<div class="mp-status" id="mp-status"></div>' +
+      '<div class="mp-note">Musik tetap berputar saat kamu kembali dan pindah ke halaman lain. Tombol 🎵 ada di bagian atas halaman INPUT dan OUT. Jangan nyalakan RTA (mikrofon) sambil memutar musik.</div>';
 
-    document.body.appendChild(fab);
     document.body.appendChild(panel);
 
-    el.fab = fab;
     el.panel = panel;
     el.url = panel.querySelector('#mp-url');
     el.status = panel.querySelector('#mp-status');
@@ -117,12 +111,38 @@
   function setPanel(open) {
     panelOpen = !!open;
     el.panel.classList.toggle('open', panelOpen);
+    updateFab();
+  }
+
+  function updateFab() {
+    headBtns.forEach(function (b) { b.classList.toggle('playing', isPlaying); });
+  }
+
+  // Tombol 🎵 di bagian atas halaman INPUT dan OUT (halaman depan sengaja kosong).
+  function injectHeaderButtons() {
+    ['page-input-setting', 'page-setting'].forEach(function (id) {
+      var header = document.querySelector('#' + id + ' .setting-header');
+      if (!header) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mp-head-btn';
+      btn.textContent = '🎵';
+      btn.setAttribute('aria-label', 'Buka halaman YouTube');
+      btn.addEventListener('click', function () { setPanel(true); });
+      var last = header.lastElementChild;
+      if (last && last.tagName === 'DIV' && last.children.length === 0 && !last.textContent.trim()) {
+        btn.style.minWidth = '50px';
+        header.replaceChild(btn, last);   // ganti penyeimbang kosong di halaman INPUT
+      } else {
+        header.appendChild(btn);
+      }
+      headBtns.push(btn);
+    });
   }
 
   function setPlaying(p) {
     isPlaying = !!p;
-    el.fab.classList.toggle('playing', isPlaying);
-    el.fab.textContent = isPlaying ? '⏸' : '🎵';
+    updateFab();
   }
 
   function ensureApi(cb) {
@@ -244,6 +264,7 @@
 
   function init() {
     injectUI();
+    injectHeaderButtons();
     window.DLMSMusic = {
       open: function () { setPanel(true); },
       close: function () { setPanel(false); },
