@@ -68,6 +68,13 @@ typedef struct {
 } InputChannel;
 
 InputChannel inL, inR;
+
+// Noise gate input: satu gerbang untuk kanal L+R (dideteksi dari yang terkeras), berlaku ke semua OUT.
+typedef struct {
+  bool on; float thresh; float atk_c, rel_c;
+  float level, gain, thr_lin, thr_cached; bool open, prev_on;
+} InputGate;
+InputGate ing = {false, -60.0f, 0.9f, 0.99f, 0.0f, 1.0f, 0.0f, 0.0f, true, false};
 float master_volume = 0.0f;
 float master_linear_cached = 1.0f;
 portMUX_TYPE dspCoeffMux = portMUX_INITIALIZER_UNLOCKED;
@@ -185,6 +192,23 @@ static inline float processGate(float x, OutputChannel *o) {
   const float c = (tgt > o->gate_gain) ? o->gate_atk_coeff : o->gate_rel_coeff;
   o->gate_gain = c * o->gate_gain + (1.0f - c) * tgt;
   return x * o->gate_gain;
+}
+
+static inline void processInputGate(float &l, float &r) {
+  if (!ing.on) { ing.prev_on = false; return; }
+  const float a = fmaxf(fabsf(l), fabsf(r));
+  if (!ing.prev_on) { ing.prev_on = true; ing.gain = 1.0f; ing.open = true; ing.level = a; }
+  ing.level = (a > ing.level) ? a : ing.level * 0.9995f;
+  if (ing.thr_lin <= 0.0f || ing.thresh != ing.thr_cached) {
+    ing.thr_cached = ing.thresh;
+    ing.thr_lin = powf(10.0f, ing.thresh / 20.0f);
+  }
+  if (!ing.open) { if (ing.level > ing.thr_lin) ing.open = true; }
+  else if (ing.level < ing.thr_lin * 0.708f) ing.open = false;
+  const float tgt = ing.open ? 1.0f : 0.0f;
+  const float c = (tgt > ing.gain) ? ing.atk_c : ing.rel_c;
+  ing.gain = c * ing.gain + (1.0f - c) * tgt;
+  l *= ing.gain; r *= ing.gain;
 }
 
 float processCompressor(float input, OutputChannel *out) {
@@ -332,6 +356,10 @@ bool saveToNVS() {
   preferences.putBool("inR_mute", inR.is_mute);
   preferences.putFloat("inR_peqf", inR.peq_freq);
   preferences.putFloat("inR_peqg", inR.peq_gain);
+  preferences.putBool("ig_on", ing.on);
+  preferences.putFloat("ig_t", ing.thresh);
+  preferences.putFloat("ig_a", ing.atk_c);
+  preferences.putFloat("ig_r", ing.rel_c);
   preferences.end();
   Serial.println("💾 Full DSP state saved to NVS");
   return true;
@@ -401,6 +429,11 @@ bool loadFromNVS() {
     inR.is_mute = preferences.getBool("inR_mute", inR.is_mute);
     inR.peq_freq = safeNvsFloat(preferences.getFloat("inR_peqf", inR.peq_freq), inR.peq_freq, 20.0f, 20000.0f);
     inR.peq_gain = safeNvsFloat(preferences.getFloat("inR_peqg", inR.peq_gain), inR.peq_gain, -20.0f, 20.0f);
+    ing.on = preferences.getBool("ig_on", ing.on);
+    ing.thresh = safeNvsFloat(preferences.getFloat("ig_t", ing.thresh), ing.thresh, -80.0f, -20.0f);
+    ing.atk_c = safeNvsFloat(preferences.getFloat("ig_a", ing.atk_c), ing.atk_c, 0.0f, 1.0f);
+    ing.rel_c = safeNvsFloat(preferences.getFloat("ig_r", ing.rel_c), ing.rel_c, 0.0f, 1.0f);
+    ing.gain = 1.0f; ing.open = true; ing.level = 0.0f; ing.thr_lin = 0.0f; ing.prev_on = false;
     calcBiquadPEQ(&inR.peq, inR.peq_freq, inR.peq_gain, 1.0f);
     Serial.println("📂 Full DSP state loaded from NVS");
   }
@@ -441,6 +474,10 @@ void notifyCurrentState() {
   notifyStatePacket("IL","GF",inL.gain_db); notifyStatePacket("IL","PF",inL.peq_freq); notifyStatePacket("IL","PG",inL.peq_gain); notifyStatePacket("IL","MU",inL.is_mute);
   notifyStatePacket("IR","GF",inR.gain_db); notifyStatePacket("IR","PF",inR.peq_freq); notifyStatePacket("IR","PG",inR.peq_gain); notifyStatePacket("IR","MU",inR.is_mute);
   notifyStatePacket("SYS","MV",master_volume); notifyStatePacket("SYS","BY",global_bypass ? 1 : 0);
+  notifyStatePacket("SYS","IGO",ing.on); notifyStatePacket("SYS","IGT",ing.thresh);
+  { float ia = ing.atk_c > 0.0f && ing.atk_c < 1.0f ? -1.0f/(logf(ing.atk_c)*48.0f) : 3.0f;
+    float ir = ing.rel_c > 0.0f && ing.rel_c < 1.0f ? -1.0f/(logf(ing.rel_c)*48.0f) : 250.0f;
+    notifyStatePacket("SYS","IGA",constrain((int)lroundf(ia),1,50)); notifyStatePacket("SYS","IGE",constrain((int)lroundf(ir),20,1000)); }
 }
 
 // ==========================================
@@ -503,6 +540,12 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     }
     else if (cmd == "MASTER") { if (val < -60 || val > 0) return; master_volume = val; master_linear_cached = powf(10.0f, val / 20.0f); }
     else if (cmd == "ALL_BYPASS") { global_bypass = (val > 0); }
+    else if (cmd.startsWith("IN_GATE_")) {
+      if (cmd == "IN_GATE_ON") { if (val != 0 && val != 1) return; ing.on = (val > 0); }
+      else if (cmd == "IN_GATE_THRESH") { if (val < -80 || val > -20) return; ing.thresh = val; }
+      else if (cmd == "IN_GATE_ATK") { if (val < 1 || val > 50) return; ing.atk_c = expf(-1.0f / (val * 48.0f)); }
+      else if (cmd == "IN_GATE_REL") { if (val < 20 || val > 1000) return; ing.rel_c = expf(-1.0f / (val * 48.0f)); }
+    }
     else if (cmd.startsWith("IN_")) {
       if ((cmd.endsWith("_GAIN") || cmd.endsWith("_PEQGAIN")) && (val < -20 || val > 20)) return;
       if (cmd.endsWith("_PEQFREQ") && (val < 20 || val > 20000)) return;
@@ -730,6 +773,7 @@ void audioProcessingTask(void *parameter) {
       
       float sampL = inL.is_mute ? 0 : peqStage(rawL * inL.gain_linear, &inL.peq, inL.peq_gain);
       float sampR = inR.is_mute ? 0 : peqStage(rawR * inR.gain_linear, &inR.peq, inR.peq_gain);
+      processInputGate(sampL, sampR);
       
       float o1 = processOutputChannel(&out1, sampL, sampR, master_linear, 0);
       float o2 = processOutputChannel(&out2, sampL, sampR, master_linear, 1);
@@ -894,6 +938,7 @@ void setup() {
     { const float df[PEQ_N] = {100.0f, 1000.0f, 5000.0f, 250.0f, 2000.0f, 8000.0f, 12000.0f}; for (int j = 0; j < PEQ_N; ++j) out->peq_freq[j] = df[j]; }
     for(int j=0; j<PEQ_N; j++) { out->peq_gain[j] = 0.0f; out->peq_q[j] = 1.0f; calcBiquadPEQ(&out->peq[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]); }
   }
+  ing.on = false; ing.thresh = -60.0f; ing.atk_c = expf(-1.0f / (3.0f * 48.0f)); ing.rel_c = expf(-1.0f / (250.0f * 48.0f));
   inL.gain_db = 0.0f; inL.gain_linear = 1.0f; inL.is_mute = false; inL.peq_freq = 1000.0f; inL.peq_gain = 0.0f;
   inR.gain_db = 0.0f; inR.gain_linear = 1.0f; inR.is_mute = false; inR.peq_freq = 1000.0f; inR.peq_gain = 0.0f;
   calcBiquadPEQ(&inL.peq, inL.peq_freq, inL.peq_gain, 1.0f);
@@ -905,7 +950,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
   Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
-  Serial.println("🔧 BUILD: FINAL-10 (delay 50 ms)");
+  Serial.println("🔧 BUILD: FINAL-11 (gate input)");
 }
 
 void loop() {
