@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware V11 (ULTIMATE)
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-11
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -520,7 +520,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=V11;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-11;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -949,7 +949,7 @@ void setup() {
 
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware V11 Ready! 100% Synced with UI.");
+  Serial.println("🚀 Firmware FINAL-11 siap.");
   Serial.println("🔧 BUILD: FINAL-11 (gate input)");
 }
 
