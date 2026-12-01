@@ -1,0 +1,9 @@
+# Dependensi dan hasil build (dibuat otomatis oleh GitHub Actions)
+node_modules/
+www/
+android/
+.pio/
+.vscode/
+*.log
+.DS_Store
+# Catatan: scripts/debug.keystore.b64 SENGAJA ikut di repo (kunci debug tetap).
