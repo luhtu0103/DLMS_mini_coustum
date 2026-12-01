@@ -4,7 +4,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const out = path.join(root, 'www');
 const required = ['index.html', 'style.css', 'script.js'];
-const optional = ['manifest.json', 'icon-192.png'];
+const optional = ['manifest.json', 'icon-192.png', 'music.js'];
 
 for (const file of required) {
   if (!fs.existsSync(path.join(root, file))) {
