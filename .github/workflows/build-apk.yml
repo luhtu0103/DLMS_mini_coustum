@@ -81,6 +81,11 @@ jobs:
       - name: Sync Capacitor assets
         run: npx cap sync android
 
+      - name: Pasang kunci tanda tangan tetap (supaya APK baru bisa menimpa yang lama)
+        run: |
+          mkdir -p ~/.android
+          base64 -d scripts/debug.keystore.b64 > ~/.android/debug.keystore
+
       - name: Build debug APK
         run: |
           chmod +x android/gradlew
