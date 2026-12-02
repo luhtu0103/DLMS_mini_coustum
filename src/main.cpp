@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-11
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-12
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -520,7 +520,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-11;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-12;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -888,7 +888,7 @@ void setup() {
   for(int i=0; i<4; i++) { for(int j=0; j<MAX_DELAY_SAMPLES; j++) delay_line[i][j] = 0.0f; delay_write_pos[i] = 0; }
   
   i2s_chan_config_t cfg0 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  cfg0.dma_desc_num = 8; cfg0.dma_frame_num = 480;
+  cfg0.dma_desc_num = 4; cfg0.dma_frame_num = 240;   // antrean DMA kecil = latensi rendah (karaoke)
   esp_err_t i2s0_new_err = i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
   i2s_std_config_t std0_rx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
@@ -906,7 +906,7 @@ void setup() {
     esp_err_to_name(i2s0_rx_enable_err), esp_err_to_name(i2s0_tx_enable_err));
   
   i2s_chan_config_t cfg1 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-  cfg1.dma_desc_num = 8; cfg1.dma_frame_num = 480;
+  cfg1.dma_desc_num = 4; cfg1.dma_frame_num = 240;
   i2s_new_channel(&cfg1, &tx1_handle, NULL);
   i2s_std_config_t std1 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S1_BCK, .ws = (gpio_num_t)I2S1_WS, .dout = (gpio_num_t)I2S1_DOUT, .din = I2S_GPIO_UNUSED } };
@@ -949,8 +949,8 @@ void setup() {
 
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-11 siap.");
-  Serial.println("🔧 BUILD: FINAL-11 (gate input)");
+  Serial.println("🚀 Firmware FINAL-12 siap.");
+  Serial.println("🔧 BUILD: FINAL-12 (latensi rendah)");
 }
 
 void loop() {
