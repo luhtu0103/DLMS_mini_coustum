@@ -9,6 +9,7 @@ on:
       - 'index.html'
       - 'style.css'
       - 'script.js'
+      - 'music.js'
       - 'manifest.json'
       - 'icon-192.png'
       - 'package.json'
@@ -24,6 +25,7 @@ on:
       - 'index.html'
       - 'style.css'
       - 'script.js'
+      - 'music.js'
       - 'manifest.json'
       - 'icon-192.png'
       - 'package.json'
@@ -63,6 +65,7 @@ jobs:
       - name: Check JavaScript syntax
         run: |
           node --check script.js
+          node --check music.js
           node --check scripts/prepare-web.js
           node --check scripts/configure-android.js
 
