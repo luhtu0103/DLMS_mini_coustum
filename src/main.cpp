@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-12
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-13
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -14,6 +14,8 @@
 #include <math.h>
 #include "esp_dsp.h"
 #include <Preferences.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #define SERVICE_UUID           "0000ffe0-0000-1000-8000-00805f9b34fb"
 #define CHARACTERISTIC_UUID    "0000ffe1-0000-1000-8000-00805f9b34fb"
@@ -80,6 +82,11 @@ float master_linear_cached = 1.0f;
 portMUX_TYPE dspCoeffMux = portMUX_INITIALIZER_UNLOCKED;
 bool global_bypass = false;
 Preferences preferences;
+SemaphoreHandle_t g_nvsMux = NULL;   // satu pemakai NVS pada satu waktu (tombol, BLE, boot)
+struct NvsLock {
+  NvsLock()  { if (g_nvsMux) xSemaphoreTakeRecursive(g_nvsMux, portMAX_DELAY); }
+  ~NvsLock() { if (g_nvsMux) xSemaphoreGiveRecursive(g_nvsMux); }
+};
 
 float delay_line[4][MAX_DELAY_SAMPLES];
 int delay_write_pos[4] = {0, 0, 0, 0};
@@ -92,6 +99,22 @@ float gen_phase = 0.0;
 float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=0;
 
 bool deviceConnected = false;
+// ---- Tombol fisik & preset di ESP32 (FINAL-13) ----
+#define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
+#define EV_MV      0x02   // master volume berubah
+#define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
+#define EV_BY      0x08   // bypass berubah
+#define EV_PS      0x10   // preset aktif berubah
+#define EV_SAVED   0x20   // simpan berhasil
+#define EV_SAVEERR 0x40   // simpan gagal
+#define EV_PEMPTY  0x80   // preset kosong
+#define EV_PSAVED  0x100  // preset tersimpan ke slot
+volatile uint32_t g_ev = 0;
+#define EVSET(x) __atomic_fetch_or(&g_ev, (uint32_t)(x), __ATOMIC_SEQ_CST)
+volatile bool g_hwMute = false;            // mute semua OUT dari tombol POWER (tidak disimpan ke NVS)
+volatile int g_activePreset = 0;           // 0 = belum ada, 1..4
+volatile bool g_savePending = false;       // simpan NVS ditunda setelah ganti preset dari tombol
+volatile uint32_t g_savePendingMs = 0;
 volatile bool g_stateRequested = false;    // permintaan GET_STATE (dilayani di bleTxTask)
 volatile bool g_settingsDirty = false;     // ada perubahan yang belum disimpan ke NVS
 volatile uint32_t g_lastChangeMs = 0;
@@ -310,6 +333,7 @@ static float safeNvsFloat(float value, float fallback, float minValue, float max
 }
 
 bool saveToNVS() {
+  NvsLock nvsLock;
   if (!preferences.begin("dlms_v11", false)) {
     Serial.println("❌ NVS open for write failed");
     return false;
@@ -366,6 +390,7 @@ bool saveToNVS() {
 }
 
 bool loadFromNVS() {
+  NvsLock nvsLock;
   if (!preferences.begin("dlms_v11", true)) {
     Serial.println("❌ NVS open for read failed");
     return false;
@@ -441,6 +466,128 @@ bool loadFromNVS() {
   return true;
 }
 
+// ==========================================
+// PRESET P1-P4 DI ESP32 (blob NVS kecil, namespace "dlms_pre")
+// ==========================================
+#define PRESET_MAGIC 0xD1A50C01u
+typedef struct {
+  float gain, delay, lim_t, hpf_f, lpf_f;
+  float peqf[PEQ_N], peqg[PEQ_N], peqq[PEQ_N];
+  float comp_t, comp_r, comp_a, comp_rel, gate_t, gate_a, gate_rel;
+  int8_t hpf_slope, lpf_slope, routing;
+  uint8_t flags;   // b0 mute, b1 phase, b2 limiter, b3 hpf, b4 lpf, b5 comp, b6 gate
+} PresetOut;
+typedef struct {
+  uint32_t magic;
+  float master; uint8_t bypass, inL_mute, inR_mute, ig_on;
+  PresetOut o[4];
+  float inL_gain, inL_pf, inL_pg, inR_gain, inR_pf, inR_pg;
+  float ig_t, ig_a, ig_r;
+} PresetBlob;
+
+static OutputChannel *outPtr(int i) { return (i == 1) ? &out1 : (i == 2) ? &out2 : (i == 3) ? &out3 : &out4; }
+
+static void presetCapture(PresetBlob &b) {
+  memset(&b, 0, sizeof(b));
+  b.magic = PRESET_MAGIC; b.master = master_volume; b.bypass = global_bypass ? 1 : 0;
+  for (int i = 0; i < 4; i++) {
+    OutputChannel *o = outPtr(i + 1); PresetOut &p = b.o[i];
+    p.gain = o->gain_db; p.delay = o->delay_ms; p.lim_t = o->limiter_thresh; p.hpf_f = o->hpf_freq; p.lpf_f = o->lpf_freq;
+    for (int j = 0; j < PEQ_N; j++) { p.peqf[j] = o->peq_freq[j]; p.peqg[j] = o->peq_gain[j]; p.peqq[j] = o->peq_q[j]; }
+    p.comp_t = o->comp_thresh; p.comp_r = o->comp_ratio; p.comp_a = o->comp_attack_coeff; p.comp_rel = o->comp_release_coeff;
+    p.gate_t = o->gate_thresh; p.gate_a = o->gate_atk_coeff; p.gate_rel = o->gate_rel_coeff;
+    p.hpf_slope = o->hpf_slope; p.lpf_slope = o->lpf_slope; p.routing = o->routing;
+    p.flags = (o->is_mute ? 1 : 0) | (o->phase_180 ? 2 : 0) | (o->limiter_on ? 4 : 0) | (o->hpf_on ? 8 : 0) |
+              (o->lpf_on ? 16 : 0) | (o->comp_on ? 32 : 0) | (o->gate_on ? 64 : 0);
+  }
+  b.inL_gain = inL.gain_db; b.inL_pf = inL.peq_freq; b.inL_pg = inL.peq_gain; b.inL_mute = inL.is_mute ? 1 : 0;
+  b.inR_gain = inR.gain_db; b.inR_pf = inR.peq_freq; b.inR_pg = inR.peq_gain; b.inR_mute = inR.is_mute ? 1 : 0;
+  b.ig_on = ing.on ? 1 : 0; b.ig_t = ing.thresh; b.ig_a = ing.atk_c; b.ig_r = ing.rel_c;
+}
+
+static void presetApply(const PresetBlob &b) {
+  master_volume = safeNvsFloat(b.master, 0.0f, -60.0f, 0.0f);
+  master_linear_cached = powf(10.0f, master_volume / 20.0f);
+  global_bypass = (b.bypass != 0);
+  for (int i = 0; i < 4; i++) {
+    OutputChannel *o = outPtr(i + 1); const PresetOut &p = b.o[i];
+    o->is_mute = p.flags & 1; o->phase_180 = p.flags & 2; o->limiter_on = p.flags & 4;
+    o->hpf_on = p.flags & 8; o->lpf_on = p.flags & 16; o->comp_on = p.flags & 32; o->gate_on = p.flags & 64;
+    o->gain_db = safeNvsFloat(p.gain, o->gain_db, -60.0f, 12.0f); o->gain_linear = powf(10.0f, o->gain_db / 20.0f);
+    o->delay_ms = safeNvsFloat(p.delay, o->delay_ms, 0.0f, 50.0f);
+    o->routing = constrain((int)p.routing, 0, 3);
+    o->limiter_thresh = safeNvsFloat(p.lim_t, o->limiter_thresh, -20.0f, 0.0f); o->limiter_linear = powf(10.0f, o->limiter_thresh / 20.0f);
+    o->hpf_freq = safeNvsFloat(p.hpf_f, o->hpf_freq, 20.0f, 20000.0f); o->hpf_slope = (p.hpf_slope == 12) ? 12 : 24;
+    o->lpf_freq = safeNvsFloat(p.lpf_f, o->lpf_freq, 20.0f, 20000.0f); o->lpf_slope = (p.lpf_slope == 12) ? 12 : 24;
+    for (int j = 0; j < PEQ_N; j++) {
+      o->peq_freq[j] = safeNvsFloat(p.peqf[j], o->peq_freq[j], 20.0f, 20000.0f);
+      o->peq_gain[j] = safeNvsFloat(p.peqg[j], o->peq_gain[j], -15.0f, 15.0f);
+      o->peq_q[j] = safeNvsFloat(p.peqq[j], o->peq_q[j], 0.3f, 10.0f);
+      calcBiquadPEQ(&o->peq[j], o->peq_freq[j], o->peq_gain[j], o->peq_q[j]);
+    }
+    calcBiquadHighpass(&o->hpf, o->hpf_freq, 0.707f);
+    calcBiquadLowpass(&o->lpf, o->lpf_freq, 0.707f);
+    o->comp_thresh = safeNvsFloat(p.comp_t, o->comp_thresh, -60.0f, 0.0f);
+    o->comp_ratio = safeNvsFloat(p.comp_r, o->comp_ratio, 1.0f, 20.0f);
+    o->comp_attack_coeff = safeNvsFloat(p.comp_a, o->comp_attack_coeff, 0.0f, 1.0f);
+    o->comp_release_coeff = safeNvsFloat(p.comp_rel, o->comp_release_coeff, 0.0f, 1.0f);
+    o->comp_envelope = 0.0f;
+    o->gate_thresh = safeNvsFloat(p.gate_t, o->gate_thresh, -80.0f, -20.0f);
+    o->gate_atk_coeff = safeNvsFloat(p.gate_a, o->gate_atk_coeff, 0.0f, 1.0f);
+    o->gate_rel_coeff = safeNvsFloat(p.gate_rel, o->gate_rel_coeff, 0.0f, 1.0f);
+    o->gate_gain = 1.0f; o->gate_open = true; o->gate_level = 0.0f; o->gate_thr_lin = 0.0f;
+  }
+  inL.gain_db = safeNvsFloat(b.inL_gain, inL.gain_db, -20.0f, 20.0f); inL.gain_linear = powf(10.0f, inL.gain_db / 20.0f);
+  inL.is_mute = b.inL_mute != 0;
+  inL.peq_freq = safeNvsFloat(b.inL_pf, inL.peq_freq, 20.0f, 20000.0f); inL.peq_gain = safeNvsFloat(b.inL_pg, inL.peq_gain, -20.0f, 20.0f);
+  calcBiquadPEQ(&inL.peq, inL.peq_freq, inL.peq_gain, 1.0f);
+  inR.gain_db = safeNvsFloat(b.inR_gain, inR.gain_db, -20.0f, 20.0f); inR.gain_linear = powf(10.0f, inR.gain_db / 20.0f);
+  inR.is_mute = b.inR_mute != 0;
+  inR.peq_freq = safeNvsFloat(b.inR_pf, inR.peq_freq, 20.0f, 20000.0f); inR.peq_gain = safeNvsFloat(b.inR_pg, inR.peq_gain, -20.0f, 20.0f);
+  calcBiquadPEQ(&inR.peq, inR.peq_freq, inR.peq_gain, 1.0f);
+  ing.on = b.ig_on != 0;
+  ing.thresh = safeNvsFloat(b.ig_t, ing.thresh, -80.0f, -20.0f);
+  ing.atk_c = safeNvsFloat(b.ig_a, ing.atk_c, 0.0f, 1.0f); ing.rel_c = safeNvsFloat(b.ig_r, ing.rel_c, 0.0f, 1.0f);
+  ing.gain = 1.0f; ing.open = true; ing.level = 0.0f; ing.thr_lin = 0.0f; ing.prev_on = false;
+}
+
+static void setActivePreset(int n) {
+  NvsLock nvsLock;
+  g_activePreset = n;
+  if (preferences.begin("dlms_pre", false)) { preferences.putUChar("act", (uint8_t)n); preferences.end(); }
+  EVSET(EV_PS);
+}
+
+// Simpan keadaan DSP sekarang ke slot n (1..4).
+bool presetSaveSlot(int n) {
+  if (n < 1 || n > 4) return false;
+  NvsLock nvsLock;
+  static PresetBlob b;
+  presetCapture(b);
+  if (!preferences.begin("dlms_pre", false)) return false;
+  char key[4]; snprintf(key, sizeof(key), "p%d", n);
+  size_t w = preferences.putBytes(key, &b, sizeof(b));
+  preferences.end();
+  if (w != sizeof(b)) return false;
+  setActivePreset(n);
+  return true;
+}
+
+// Panggil preset dari slot n. return: 1 ok, 0 kosong/rusak.
+int presetLoadSlot(int n) {
+  if (n < 1 || n > 4) return 0;
+  NvsLock nvsLock;
+  static PresetBlob b;
+  if (!preferences.begin("dlms_pre", true)) return 0;
+  char key[4]; snprintf(key, sizeof(key), "p%d", n);
+  size_t got = preferences.isKey(key) ? preferences.getBytes(key, &b, sizeof(b)) : 0;
+  preferences.end();
+  if (got != sizeof(b) || b.magic != PRESET_MAGIC) return 0;
+  presetApply(b);
+  setActivePreset(n);
+  return 1;
+}
+
 // Emit compact state packets so each notification fits the default BLE MTU.
 void notifyStatePacket(const char *group, const char *key, float value) {
   if (g_levelChar == nullptr || !deviceConnected) return;
@@ -474,6 +621,7 @@ void notifyCurrentState() {
   notifyStatePacket("IL","GF",inL.gain_db); notifyStatePacket("IL","PF",inL.peq_freq); notifyStatePacket("IL","PG",inL.peq_gain); notifyStatePacket("IL","MU",inL.is_mute);
   notifyStatePacket("IR","GF",inR.gain_db); notifyStatePacket("IR","PF",inR.peq_freq); notifyStatePacket("IR","PG",inR.peq_gain); notifyStatePacket("IR","MU",inR.is_mute);
   notifyStatePacket("SYS","MV",master_volume); notifyStatePacket("SYS","BY",global_bypass ? 1 : 0);
+  notifyStatePacket("SYS","HM",g_hwMute ? 1 : 0); notifyStatePacket("SYS","PS",g_activePreset);
   notifyStatePacket("SYS","IGO",ing.on); notifyStatePacket("SYS","IGT",ing.thresh);
   { float ia = ing.atk_c > 0.0f && ing.atk_c < 1.0f ? -1.0f/(logf(ing.atk_c)*48.0f) : 3.0f;
     float ir = ing.rel_c > 0.0f && ing.rel_c < 1.0f ? -1.0f/(logf(ing.rel_c)*48.0f) : 250.0f;
@@ -520,7 +668,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-12;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-13;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -538,6 +686,19 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       if (val != 1) return;
       g_stateRequested = true;   // dikirim dari bleTxTask, jangan menahan tugas BLE di callback ini
     }
+    else if (cmd == "PRESET_SAVE") {
+      int n = (int)val; if (n < 1 || n > 4) return;
+      EVSET(presetSaveSlot(n) ? EV_PSAVED : EV_SAVEERR);
+    }
+    else if (cmd == "PRESET_LOAD") {
+      int n = (int)val; if (n < 1 || n > 4) return;
+      if (presetLoadSlot(n)) { EVSET(EV_STATE); g_savePending = true; g_savePendingMs = millis(); } else EVSET(EV_PEMPTY);
+    }
+    else if (cmd == "PRESET_ACTIVE") {
+      int n = (int)val; if (n < 0 || n > 4) return;
+      setActivePreset(n);
+    }
+    else if (cmd == "HW_MUTE") { g_hwMute = (val > 0); EVSET(EV_HM); }
     else if (cmd == "MASTER") { if (val < -60 || val > 0) return; master_volume = val; master_linear_cached = powf(10.0f, val / 20.0f); }
     else if (cmd == "ALL_BYPASS") { global_bypass = (val > 0); }
     else if (cmd.startsWith("IN_GATE_")) {
@@ -627,7 +788,8 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     }
     // Simpan otomatis ke NVS (ditunda) untuk semua perubahan pengaturan.
     if (cmd != "SIG_GEN" && cmd != "SIG_FREQ" && cmd != "TONE_LEVEL" && cmd != "INFO" &&
-        cmd != "SAVE_TO_NVS" && cmd != "LOAD_FROM_NVS" && cmd != "GET_STATE") {
+        cmd != "SAVE_TO_NVS" && cmd != "LOAD_FROM_NVS" && cmd != "GET_STATE" &&
+        cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "HW_MUTE") {
       g_lastChangeMs = millis(); g_settingsDirty = true;
     }
   }
@@ -729,7 +891,9 @@ void audioProcessingTask(void *parameter) {
     // PCM1808: 24 bit rata-kiri di slot 32 bit -> ambil 16 bit teratas.
     for (int i = 0; i < samples; ++i) rx_buf[i] = (int16_t)((uint32_t)rx_raw_buf[i] >> 16);
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
-    float master_linear = master_linear_cached;
+    static float s_muteGain = 1.0f;   // fade mute-semua supaya tidak "krek"
+    { float tgt = g_hwMute ? 0.0f : 1.0f; s_muteGain += (tgt - s_muteGain) * 0.2f; if (fabsf(tgt - s_muteGain) < 0.001f) s_muteGain = tgt; }
+    float master_linear = master_linear_cached * s_muteGain;
     
     int64_t sumL = 0, sumR = 0;
     for (int i = 0; i < samples; i += 2) {
@@ -823,6 +987,24 @@ void audioProcessingTask(void *parameter) {
 void bleTxTask(void *parameter) {
   char buf[256];
   while (true) {
+    {
+      uint32_t ev = __atomic_exchange_n(&g_ev, (uint32_t)0, __ATOMIC_SEQ_CST);
+      if (ev && deviceConnected && g_levelChar) {
+        char pk[24];
+        if (ev & EV_PSAVED)  { g_levelChar->setValue("STATUS:PRESET_SAVED"); g_levelChar->notify(); vTaskDelay(20); }
+        if (ev & EV_PEMPTY)  { g_levelChar->setValue("STATUS:PRESET_EMPTY"); g_levelChar->notify(); vTaskDelay(20); }
+        if (ev & EV_SAVED)   { g_levelChar->setValue("STATUS:SAVE_OK");      g_levelChar->notify(); vTaskDelay(20); }
+        if (ev & EV_SAVEERR) { g_levelChar->setValue("STATUS:SAVE_FAIL");    g_levelChar->notify(); vTaskDelay(20); }
+        if (ev & EV_STATE)   { notifyCurrentState(); g_levelChar->setValue("STATUS:STATE_DONE"); g_levelChar->notify(); vTaskDelay(20); }
+        else {
+          if (ev & EV_MV) notifyStatePacket("SYS", "MV", master_volume);
+          if (ev & EV_BY) notifyStatePacket("SYS", "BY", global_bypass ? 1 : 0);
+          if (ev & EV_HM) notifyStatePacket("SYS", "HM", g_hwMute ? 1 : 0);
+          if (ev & EV_PS) notifyStatePacket("SYS", "PS", g_activePreset);
+        }
+        (void)pk;
+      }
+    }
     if (g_stateRequested) {
       g_stateRequested = false;
       if (deviceConnected && g_levelChar) {
@@ -877,8 +1059,104 @@ void bleTxTask(void *parameter) {
   }
 }
 
+// ==========================================
+// TOMBOL FISIK + LED (FINAL-13)
+// Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
+// ==========================================
+enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_BYP, B_SAVE, B_COUNT };
+static const uint8_t BTN_PIN[B_COUNT] = {8, 9, 10, 11, 12, 13, 14, 21, 39};
+static const uint8_t LED_PIN[4] = {40, 41, 42, 47};
+#define BTN_SAVE_HOLD_MS 3000   // tombol SIMPAN harus ditahan 3 detik
+#define VOL_STEP_DB 1.0f
+#define VOL_REPEAT_FIRST_MS 400
+#define VOL_REPEAT_MS 100
+
+static void hwStepMaster(float d) {
+  float v = master_volume + d;
+  if (v > 0.0f) v = 0.0f;
+  if (v < -60.0f) v = -60.0f;
+  if (v == master_volume) return;
+  master_volume = v;
+  master_linear_cached = powf(10.0f, v / 20.0f);
+  EVSET(EV_MV);
+}
+
+static void hwPresetPress(int n) {
+  if (presetLoadSlot(n)) {
+    EVSET(EV_STATE);
+    g_savePending = true; g_savePendingMs = millis();   // simpan ke NVS setelah 2 detik tanpa tombol baru
+  } else {
+    EVSET(EV_PEMPTY);
+    // kedip cepat 3x pada LED slot yang kosong
+    for (int k = 0; k < 3; k++) { digitalWrite(LED_PIN[n - 1], HIGH); vTaskDelay(pdMS_TO_TICKS(90)); digitalWrite(LED_PIN[n - 1], LOW); vTaskDelay(pdMS_TO_TICKS(90)); }
+  }
+}
+
+static void ledFlashAll(int times) {
+  for (int k = 0; k < times; k++) {
+    for (int i = 0; i < 4; i++) digitalWrite(LED_PIN[i], HIGH);
+    vTaskDelay(pdMS_TO_TICKS(120));
+    for (int i = 0; i < 4; i++) digitalWrite(LED_PIN[i], LOW);
+    vTaskDelay(pdMS_TO_TICKS(120));
+  }
+}
+
+void buttonTask(void *parameter) {
+  for (int i = 0; i < B_COUNT; i++) pinMode(BTN_PIN[i], INPUT_PULLUP);
+  for (int i = 0; i < 4; i++) { pinMode(LED_PIN[i], OUTPUT); digitalWrite(LED_PIN[i], LOW); }
+  bool stable[B_COUNT] = {false}, cand[B_COUNT] = {false};
+  uint8_t cnt[B_COUNT] = {0};
+  uint32_t pressedAt[B_COUNT] = {0}, lastRepeat[B_COUNT] = {0};
+  bool saveDone = false;
+  while (true) {
+    uint32_t now = millis();
+    for (int i = 0; i < B_COUNT; i++) {
+      bool raw = (digitalRead(BTN_PIN[i]) == LOW);
+      if (raw == cand[i]) { if (cnt[i] < 255) cnt[i]++; } else { cand[i] = raw; cnt[i] = 0; }
+      if (cnt[i] >= 6 && stable[i] != cand[i]) {     // stabil 30 ms = sah
+        stable[i] = cand[i];
+        if (stable[i]) {                               // baru ditekan
+          pressedAt[i] = now; lastRepeat[i] = now;
+          if (i <= B_P4) hwPresetPress(i + 1);
+          else if (i == B_VUP) hwStepMaster(+VOL_STEP_DB);
+          else if (i == B_VDN) hwStepMaster(-VOL_STEP_DB);
+          else if (i == B_MUTE) { g_hwMute = !g_hwMute; EVSET(EV_HM); }
+          else if (i == B_BYP) { global_bypass = !global_bypass; EVSET(EV_BY); }
+          else if (i == B_SAVE) saveDone = false;
+        }
+      }
+      // tahan tombol volume = naik/turun terus
+      if (stable[i] && (i == B_VUP || i == B_VDN) && now - pressedAt[i] > VOL_REPEAT_FIRST_MS && now - lastRepeat[i] >= VOL_REPEAT_MS) {
+        lastRepeat[i] = now; hwStepMaster(i == B_VUP ? +VOL_STEP_DB : -VOL_STEP_DB);
+      }
+      // tombol SIMPAN: tahan 3 detik
+      if (i == B_SAVE && stable[i] && !saveDone && now - pressedAt[i] >= BTN_SAVE_HOLD_MS) {
+        saveDone = true;
+        bool ok = saveToNVS();
+        g_savePending = false;
+        EVSET(ok ? EV_SAVED : EV_SAVEERR);
+        ledFlashAll(ok ? 3 : 8);
+      }
+    }
+    // simpan tertunda setelah ganti preset dari tombol
+    if (g_savePending && now - g_savePendingMs > 2000) { g_savePending = false; saveToNVS(); }
+
+    // LED: bypass = 4 LED menyala; mute = LED preset aktif berkedip pelan; normal = LED preset aktif menyala
+    bool blinkOn = ((now / 400) % 2) == 0;
+    for (int i = 0; i < 4; i++) {
+      bool on;
+      if (global_bypass) on = true;
+      else if (g_hwMute) on = (g_activePreset == i + 1) && blinkOn;
+      else on = (g_activePreset == i + 1);
+      digitalWrite(LED_PIN[i], on ? HIGH : LOW);
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
 void setup() {
   Serial.begin(115200);
+  g_nvsMux = xSemaphoreCreateRecursiveMutex();
   fft_buffer = (float*)malloc(sizeof(float)*FFT_SIZE);
   fft_input = (float*)malloc(sizeof(float)*FFT_SIZE*2);
   window = (float*)malloc(sizeof(float)*FFT_SIZE);
@@ -946,11 +1224,13 @@ void setup() {
 
   preferences.begin("dlms_v11", false); preferences.end();  // buat namespace NVS di boot pertama
   loadFromNVS();
+  if (preferences.begin("dlms_pre", false)) { g_activePreset = constrain((int)preferences.getUChar("act", 0), 0, 4); preferences.end(); }
 
+  xTaskCreatePinnedToCore(buttonTask, "Buttons", 4096, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-12 siap.");
-  Serial.println("🔧 BUILD: FINAL-12 (latensi rendah)");
+  Serial.println("🚀 Firmware FINAL-13 siap.");
+  Serial.println("🔧 BUILD: FINAL-13 (tombol fisik)");
 }
 
 void loop() {
