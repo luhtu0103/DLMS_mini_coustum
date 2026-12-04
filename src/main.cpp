@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-14
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-15
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -99,7 +99,7 @@ float gen_phase = 0.0;
 float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=0;
 
 bool deviceConnected = false;
-// ---- Tombol fisik & preset di ESP32 (FINAL-14) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-15) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -109,6 +109,8 @@ bool deviceConnected = false;
 #define EV_SAVEERR 0x40   // simpan gagal
 #define EV_PEMPTY  0x80   // preset kosong
 #define EV_PSAVED  0x100  // preset tersimpan ke slot
+#define EV_PMAP    0x200  // kirim peta slot preset terisi
+volatile int g_presetMap = 0;
 volatile uint32_t g_ev = 0;
 #define EVSET(x) __atomic_fetch_or(&g_ev, (uint32_t)(x), __ATOMIC_SEQ_CST)
 volatile bool g_hwMute = false;            // mute semua OUT dari tombol POWER (tidak disimpan ke NVS)
@@ -578,6 +580,16 @@ bool presetSaveSlot(int n) {
   return true;
 }
 
+// Peta slot terisi: bit0=P1 ... bit3=P4
+int presetMap() {
+  NvsLock nvsLock;
+  int m = 0;
+  if (!preferences.begin("dlms_pre", true)) return 0;
+  for (int n = 1; n <= 4; n++) { char key[4]; snprintf(key, sizeof(key), "p%d", n); if (preferences.getBytesLength(key) == sizeof(PresetBlob)) m |= (1 << (n - 1)); }
+  preferences.end();
+  return m;
+}
+
 // Panggil preset dari slot n. return: 1 ok, 0 kosong/rusak.
 int presetLoadSlot(int n) {
   if (n < 1 || n > 4) return 0;
@@ -585,7 +597,7 @@ int presetLoadSlot(int n) {
   static PresetBlob b;
   if (!preferences.begin("dlms_pre", true)) return 0;
   char key[4]; snprintf(key, sizeof(key), "p%d", n);
-  size_t got = preferences.isKey(key) ? preferences.getBytes(key, &b, sizeof(b)) : 0;
+  size_t got = (preferences.getBytesLength(key) == sizeof(b)) ? preferences.getBytes(key, &b, sizeof(b)) : 0;
   preferences.end();
   if (got != sizeof(b) || b.magic != PRESET_MAGIC) return 0;
   presetApply(b);
@@ -673,7 +685,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-14;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-15;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -703,6 +715,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       int n = (int)val; if (n < 0 || n > 4) return;
       setActivePreset(n);
     }
+    else if (cmd == "PRESET_INFO") { g_presetMap = presetMap(); EVSET(EV_PMAP); }
     else if (cmd == "HW_MUTE") { g_hwMute = (val > 0); EVSET(EV_HM); }
     else if (cmd == "MASTER") { if (val < -60 || val > 0) return; master_volume = val; master_linear_cached = powf(10.0f, val / 20.0f); }
     else if (cmd == "ALL_BYPASS") { global_bypass = (val > 0); }
@@ -794,7 +807,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     // Simpan otomatis ke NVS (ditunda) untuk semua perubahan pengaturan.
     if (cmd != "SIG_GEN" && cmd != "SIG_FREQ" && cmd != "TONE_LEVEL" && cmd != "INFO" &&
         cmd != "SAVE_TO_NVS" && cmd != "LOAD_FROM_NVS" && cmd != "GET_STATE" &&
-        cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "HW_MUTE") {
+        cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "PRESET_INFO" && cmd != "HW_MUTE") {
       g_lastChangeMs = millis(); g_settingsDirty = true;
     }
   }
@@ -997,6 +1010,7 @@ void bleTxTask(void *parameter) {
       if (ev && deviceConnected && g_levelChar) {
         char pk[24];
         if (ev & EV_PSAVED)  { g_levelChar->setValue("STATUS:PRESET_SAVED"); g_levelChar->notify(); vTaskDelay(20); }
+        if (ev & EV_PMAP)    { char mp[24]; snprintf(mp, sizeof(mp), "STATUS:PMAP%d", (int)g_presetMap); g_levelChar->setValue(mp); g_levelChar->notify(); vTaskDelay(20); }
         if (ev & EV_PEMPTY)  { g_levelChar->setValue("STATUS:PRESET_EMPTY"); g_levelChar->notify(); vTaskDelay(20); }
         if (ev & EV_SAVED)   { g_levelChar->setValue("STATUS:SAVE_OK");      g_levelChar->notify(); vTaskDelay(20); }
         if (ev & EV_SAVEERR) { g_levelChar->setValue("STATUS:SAVE_FAIL");    g_levelChar->notify(); vTaskDelay(20); }
@@ -1068,7 +1082,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-14)
+// TOMBOL FISIK + LED (FINAL-15)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_BYP, B_SAVE, B_COUNT };
@@ -1240,8 +1254,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 4096, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-14 siap.");
-  Serial.println("🔧 BUILD: FINAL-14 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-15 siap.");
+  Serial.println("🔧 BUILD: FINAL-15 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
