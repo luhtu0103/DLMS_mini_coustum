@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-15
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-16
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -99,7 +99,7 @@ float gen_phase = 0.0;
 float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=0;
 
 bool deviceConnected = false;
-// ---- Tombol fisik & preset di ESP32 (FINAL-15) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-16) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -685,7 +685,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-15;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-16;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1082,7 +1082,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-15)
+// TOMBOL FISIK + LED (FINAL-16)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_BYP, B_SAVE, B_COUNT };
@@ -1251,11 +1251,11 @@ void setup() {
     g_hwMute = false;
   }
 
-  xTaskCreatePinnedToCore(buttonTask, "Buttons", 4096, NULL, 2, NULL, 0);
+  xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-15 siap.");
-  Serial.println("🔧 BUILD: FINAL-15 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-16 siap.");
+  Serial.println("🔧 BUILD: FINAL-16 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
