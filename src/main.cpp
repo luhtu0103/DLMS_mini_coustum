@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-16
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-17
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -14,6 +14,9 @@
 #include <math.h>
 #include "esp_dsp.h"
 #include <Preferences.h>
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -88,6 +91,29 @@ struct NvsLock {
   ~NvsLock() { if (g_nvsMux) xSemaphoreGiveRecursive(g_nvsMux); }
 };
 
+// Penyimpanan preset di partisi NVS khusus "nvs_pre" (64 KB) supaya tidak berebut ruang dengan simpanan utama (NVS bawaan hanya 20 KB).
+// Kalau partisi khusus tidak ada (tabel partisi lama), otomatis memakai NVS bawaan.
+static const char *g_prePart = "nvs";
+struct PreStore {
+  nvs_handle_t h = 0; bool opened = false, rw = false;
+  bool begin(const char *ns, bool ro) { rw = !ro; opened = (nvs_open_from_partition(g_prePart, ns, ro ? NVS_READONLY : NVS_READWRITE, &h) == ESP_OK); return opened; }
+  void end() { if (!opened) return; if (rw) nvs_commit(h); nvs_close(h); opened = false; }
+  uint8_t getUChar(const char *k, uint8_t def) { uint8_t v; return nvs_get_u8(h, k, &v) == ESP_OK ? v : def; }
+  size_t putUChar(const char *k, uint8_t v) { return nvs_set_u8(h, k, v) == ESP_OK ? 1 : 0; }
+  size_t getBytesLength(const char *k) { size_t l = 0; return nvs_get_blob(h, k, nullptr, &l) == ESP_OK ? l : 0; }
+  size_t getBytes(const char *k, void *buf, size_t len) { size_t l = len; return nvs_get_blob(h, k, buf, &l) == ESP_OK ? l : 0; }
+  size_t putBytes(const char *k, const void *buf, size_t len) { return nvs_set_blob(h, k, buf, len) == ESP_OK ? len : 0; }
+};
+static PreStore preStore;
+static void preStoreInit() {
+  if (esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs_pre") != nullptr) {
+    esp_err_t e = nvs_flash_init_partition("nvs_pre");
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) { nvs_flash_erase_partition("nvs_pre"); e = nvs_flash_init_partition("nvs_pre"); }
+    if (e == ESP_OK) g_prePart = "nvs_pre";
+  }
+}
+
+
 float delay_line[4][MAX_DELAY_SAMPLES];
 int delay_write_pos[4] = {0, 0, 0, 0};
 
@@ -99,7 +125,7 @@ float gen_phase = 0.0;
 float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=0;
 
 bool deviceConnected = false;
-// ---- Tombol fisik & preset di ESP32 (FINAL-16) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-17) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -387,7 +413,7 @@ bool saveToNVS() {
   preferences.putFloat("ig_a", ing.atk_c);
   preferences.putFloat("ig_r", ing.rel_c);
   preferences.end();
-  if (preferences.begin("dlms_pre", false)) { if (preferences.getUChar("fresh", 0) != 0) preferences.putUChar("fresh", 0); preferences.end(); }
+  if (preStore.begin("dlms_pre", false)) { if (preStore.getUChar("fresh", 0) != 0) preStore.putUChar("fresh", 0); preStore.end(); }
   Serial.println("💾 Full DSP state saved to NVS");
   return true;
 }
@@ -557,10 +583,10 @@ static void presetApply(const PresetBlob &b) {
 static void setActivePreset(int n) {
   NvsLock nvsLock;
   g_activePreset = n;
-  if (preferences.begin("dlms_pre", false)) {
-    if (preferences.getUChar("act", 255) != (uint8_t)n) preferences.putUChar("act", (uint8_t)n);
-    if (preferences.getUChar("fresh", 0) != 1) preferences.putUChar("fresh", 1);   // preset lebih baru dari simpanan utama
-    preferences.end();
+  if (preStore.begin("dlms_pre", false)) {
+    if (preStore.getUChar("act", 255) != (uint8_t)n) preStore.putUChar("act", (uint8_t)n);
+    if (preStore.getUChar("fresh", 0) != 1) preStore.putUChar("fresh", 1);   // preset lebih baru dari simpanan utama
+    preStore.end();
   }
   EVSET(EV_PS);
 }
@@ -571,10 +597,10 @@ bool presetSaveSlot(int n) {
   NvsLock nvsLock;
   static PresetBlob b;
   presetCapture(b);
-  if (!preferences.begin("dlms_pre", false)) return false;
+  if (!preStore.begin("dlms_pre", false)) return false;
   char key[4]; snprintf(key, sizeof(key), "p%d", n);
-  size_t w = preferences.putBytes(key, &b, sizeof(b));
-  preferences.end();
+  size_t w = preStore.putBytes(key, &b, sizeof(b));
+  preStore.end();
   if (w != sizeof(b)) return false;
   setActivePreset(n);
   return true;
@@ -584,9 +610,9 @@ bool presetSaveSlot(int n) {
 int presetMap() {
   NvsLock nvsLock;
   int m = 0;
-  if (!preferences.begin("dlms_pre", true)) return 0;
-  for (int n = 1; n <= 4; n++) { char key[4]; snprintf(key, sizeof(key), "p%d", n); if (preferences.getBytesLength(key) == sizeof(PresetBlob)) m |= (1 << (n - 1)); }
-  preferences.end();
+  if (!preStore.begin("dlms_pre", true)) return 0;
+  for (int n = 1; n <= 4; n++) { char key[4]; snprintf(key, sizeof(key), "p%d", n); if (preStore.getBytesLength(key) == sizeof(PresetBlob)) m |= (1 << (n - 1)); }
+  preStore.end();
   return m;
 }
 
@@ -595,10 +621,10 @@ int presetLoadSlot(int n) {
   if (n < 1 || n > 4) return 0;
   NvsLock nvsLock;
   static PresetBlob b;
-  if (!preferences.begin("dlms_pre", true)) return 0;
+  if (!preStore.begin("dlms_pre", true)) return 0;
   char key[4]; snprintf(key, sizeof(key), "p%d", n);
-  size_t got = (preferences.getBytesLength(key) == sizeof(b)) ? preferences.getBytes(key, &b, sizeof(b)) : 0;
-  preferences.end();
+  size_t got = (preStore.getBytesLength(key) == sizeof(b)) ? preStore.getBytes(key, &b, sizeof(b)) : 0;
+  preStore.end();
   if (got != sizeof(b) || b.magic != PRESET_MAGIC) return 0;
   presetApply(b);
   setActivePreset(n);
@@ -685,7 +711,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-16;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-17;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1082,7 +1108,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-16)
+// TOMBOL FISIK + LED (FINAL-17)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_BYP, B_SAVE, B_COUNT };
@@ -1176,6 +1202,7 @@ void buttonTask(void *parameter) {
 void setup() {
   Serial.begin(115200);
   g_nvsMux = xSemaphoreCreateRecursiveMutex();
+  preStoreInit();
   fft_buffer = (float*)malloc(sizeof(float)*FFT_SIZE);
   fft_input = (float*)malloc(sizeof(float)*FFT_SIZE*2);
   window = (float*)malloc(sizeof(float)*FFT_SIZE);
@@ -1245,7 +1272,7 @@ void setup() {
   loadFromNVS();
   {
     int act = 0, fresh = 0;
-    if (preferences.begin("dlms_pre", false)) { act = constrain((int)preferences.getUChar("act", 0), 0, 4); fresh = preferences.getUChar("fresh", 0); preferences.end(); }
+    if (preStore.begin("dlms_pre", false)) { act = constrain((int)preStore.getUChar("act", 0), 0, 4); fresh = preStore.getUChar("fresh", 0); preStore.end(); }
     g_activePreset = act;
     if (fresh == 1 && act >= 1) presetLoadSlot(act);   // pulihkan preset terakhir yang dipanggil
     g_hwMute = false;
@@ -1254,8 +1281,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-16 siap.");
-  Serial.println("🔧 BUILD: FINAL-16 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-17 siap.");
+  Serial.println("🔧 BUILD: FINAL-17 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
