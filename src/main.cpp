@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-17
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-18
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -125,7 +125,8 @@ float gen_phase = 0.0;
 float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=0;
 
 bool deviceConnected = false;
-// ---- Tombol fisik & preset di ESP32 (FINAL-17) ----
+volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang dikirim ke aplikasi
+// ---- Tombol fisik & preset di ESP32 (FINAL-18) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -680,7 +681,7 @@ class MyServerCallbacks: public BLEServerCallbacks {
     // Interval 20-40 ms, tanpa slave latency, supervision timeout 6 detik: koneksi lebih tahan gangguan.
     pServer->updateConnParams(param->connect.remote_bda, 0x10, 0x20, 0, 600);
   }
-  void onDisconnect(BLEServer* pServer) { deviceConnected = false; gen_type = 0; pServer->startAdvertising(); Serial.println("❌ BLE Disconnected; signal generator stopped"); }
+  void onDisconnect(BLEServer* pServer) { deviceConnected = false; g_specOut = 0; gen_type = 0; pServer->startAdvertising(); Serial.println("❌ BLE Disconnected; signal generator stopped"); }
 };
 
 class MyCallbacks: public BLECharacteristicCallbacks {
@@ -711,7 +712,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-17;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-18;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -742,6 +743,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       setActivePreset(n);
     }
     else if (cmd == "PRESET_INFO") { g_presetMap = presetMap(); EVSET(EV_PMAP); }
+    else if (cmd == "SPEC_OUT") { int n = (int)val; g_specOut = (n >= 1 && n <= 4) ? (uint8_t)n : 0; }
     else if (cmd == "HW_MUTE") { g_hwMute = (val > 0); EVSET(EV_HM); }
     else if (cmd == "MASTER") { if (val < -60 || val > 0) return; master_volume = val; master_linear_cached = powf(10.0f, val / 20.0f); }
     else if (cmd == "ALL_BYPASS") { global_bypass = (val > 0); }
@@ -833,7 +835,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     // Simpan otomatis ke NVS (ditunda) untuk semua perubahan pengaturan.
     if (cmd != "SIG_GEN" && cmd != "SIG_FREQ" && cmd != "TONE_LEVEL" && cmd != "INFO" &&
         cmd != "SAVE_TO_NVS" && cmd != "LOAD_FROM_NVS" && cmd != "GET_STATE" &&
-        cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "PRESET_INFO" && cmd != "HW_MUTE") {
+        cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "PRESET_INFO" && cmd != "HW_MUTE" && cmd != "SPEC_OUT") {
       g_lastChangeMs = millis(); g_settingsDirty = true;
     }
   }
@@ -863,6 +865,11 @@ static int outFftCount = 0;
 volatile int spectrumOut[4][7] = {{0}};
 static const int OUT_BAND_EDGE_HZ[8] = {20, 95, 245, 632, 1549, 3795, 9487, 20000};
 
+// ---- Spektrum halus per OUT: 29 pita 1/3 oktaf (20 Hz .. 12,5 kHz), hanya dikirim untuk OUT yang diminta aplikasi ----
+#define SPEC_N 29
+static const float SPEC_FC[SPEC_N] = {20,25,31.5f,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500};
+static uint8_t g_spec29[4][SPEC_N];
+
 void processOutputSpectra() {
   const float binHz = SAMPLE_RATE / FFT_SIZE;
   for (int ch = 0; ch < 4; ch++) {
@@ -880,6 +887,21 @@ void processOutputSpectra() {
       const float meanSq = 2.0f * pw / ((float)FFT_SIZE * (float)FFT_SIZE * 0.375f);
       const float db = 10.0f * log10f(meanSq + 1e-12f);
       spectrumOut[ch][b] = constrain((int)((db + 60.0f) * (100.0f / 70.0f)), 0, 100);
+    }
+    if (g_specOut == ch + 1) {   // pita 1/3 oktaf hanya untuk OUT yang sedang dilihat (hemat CPU)
+      for (int b = 0; b < SPEC_N; b++) {
+        int k0 = (int)ceilf(SPEC_FC[b] / 1.12246f / binHz);
+        int k1 = (int)floorf(SPEC_FC[b] * 1.12246f / binHz);
+        if (k1 < k0) { k0 = k1 = (int)lroundf(SPEC_FC[b] / binHz); }   // pita lebih sempit dari satu bin FFT: pakai bin terdekat
+        if (k0 < 1) k0 = 1;
+        if (k1 > FFT_SIZE/2 - 1) k1 = FFT_SIZE/2 - 1;
+        if (k1 < k0) k1 = k0;
+        float pw = 0.0f;
+        for (int k = k0; k <= k1; k++) pw += fft_input[k*2]*fft_input[k*2] + fft_input[k*2+1]*fft_input[k*2+1];
+        const float meanSq = 2.0f * pw / ((float)FFT_SIZE * (float)FFT_SIZE * 0.375f);
+        const float db = 10.0f * log10f(meanSq + 1e-12f);
+        g_spec29[ch][b] = (uint8_t)constrain((int)((db + 60.0f) * (100.0f / 70.0f)), 0, 100);
+      }
     }
   }
 }
@@ -1077,6 +1099,15 @@ void bleTxTask(void *parameter) {
         g_levelChar->setValue(sp4); g_levelChar->notify(); vTaskDelay(2);
       }
 
+      {
+        uint8_t so = g_specOut;
+        if (so >= 1 && so <= 4) {
+          char sb[160]; int sp = snprintf(sb, sizeof(sb), "SPEC:%d:", so);
+          for (int b = 0; b < SPEC_N; b++) sp += snprintf(sb + sp, sizeof(sb) - sp, b == SPEC_N - 1 ? "%d" : "%d,", (int)g_spec29[so - 1][b]);
+          g_levelChar->setValue(sb); g_levelChar->notify(); vTaskDelay(2);
+        }
+      }
+
       static uint8_t oscDiv = 0;
       if ((oscDiv++ & 3) == 0) {   // osiloskop hanya tiap 4 putaran: beban BLE lebih ringan
       char osc_str[300] = "OSC:"; int pos = 4;
@@ -1108,7 +1139,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-17)
+// TOMBOL FISIK + LED (FINAL-18)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_BYP, B_SAVE, B_COUNT };
@@ -1281,8 +1312,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-17 siap.");
-  Serial.println("🔧 BUILD: FINAL-17 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-18 siap.");
+  Serial.println("🔧 BUILD: FINAL-18 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
