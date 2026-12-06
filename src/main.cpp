@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-18
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-19
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -126,7 +126,7 @@ float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=
 
 bool deviceConnected = false;
 volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang dikirim ke aplikasi
-// ---- Tombol fisik & preset di ESP32 (FINAL-18) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-19) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -712,7 +712,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-18;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-19;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -898,6 +898,11 @@ void processOutputSpectra() {
         if (k1 < k0) k1 = k0;
         float pw = 0.0f;
         for (int k = k0; k <= k1; k++) pw += fft_input[k*2]*fft_input[k*2] + fft_input[k*2+1]*fft_input[k*2+1];
+        { // pita sempit (bass) memakai bin yang lebih lebar dari pita itu: skalakan agar derau merata (pink noise tampil datar)
+          const float bw = SPEC_FC[b] * (1.12246f - 1.0f / 1.12246f);
+          const float cover = (float)(k1 - k0 + 1) * binHz;
+          if (cover > bw) pw *= bw / cover;
+        }
         const float meanSq = 2.0f * pw / ((float)FFT_SIZE * (float)FFT_SIZE * 0.375f);
         const float db = 10.0f * log10f(meanSq + 1e-12f);
         g_spec29[ch][b] = (uint8_t)constrain((int)((db + 60.0f) * (100.0f / 70.0f)), 0, 100);
@@ -1139,7 +1144,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-18)
+// TOMBOL FISIK + LED (FINAL-19)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_BYP, B_SAVE, B_COUNT };
@@ -1312,8 +1317,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-18 siap.");
-  Serial.println("🔧 BUILD: FINAL-18 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-19 siap.");
+  Serial.println("🔧 BUILD: FINAL-19 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
