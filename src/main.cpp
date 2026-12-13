@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-19
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-23
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -126,7 +126,7 @@ float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=
 
 bool deviceConnected = false;
 volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang dikirim ke aplikasi
-// ---- Tombol fisik & preset di ESP32 (FINAL-19) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-23) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -142,8 +142,6 @@ volatile uint32_t g_ev = 0;
 #define EVSET(x) __atomic_fetch_or(&g_ev, (uint32_t)(x), __ATOMIC_SEQ_CST)
 volatile bool g_hwMute = false;            // mute semua OUT dari tombol POWER (tidak disimpan ke NVS)
 volatile int g_activePreset = 0;           // 0 = belum ada, 1..4
-volatile bool g_savePending = false;       // simpan NVS ditunda setelah ganti preset dari tombol
-volatile uint32_t g_savePendingMs = 0;
 volatile bool g_stateRequested = false;    // permintaan GET_STATE (dilayani di bleTxTask)
 volatile bool g_settingsDirty = false;     // ada perubahan yang belum disimpan ke NVS
 volatile uint32_t g_lastChangeMs = 0;
@@ -154,6 +152,7 @@ float *fft_input = NULL;
 volatile int spectrum[7] = {0,0,0,0,0,0,0};
 volatile int g_levelL = 0, g_levelR = 0;
 volatile int g_levelOut1 = 0, g_levelOut2 = 0, g_levelOut3 = 0, g_levelOut4 = 0;
+volatile uint32_t g_clipUntil[4] = {0, 0, 0, 0};   // LED sinyal: OUT dianggap 'hampir clip' sampai waktu ini (ms)
 volatile int osc_buffer[50] = {0};
 volatile int osc_buffer_out1[50] = {0};
 volatile int osc_buffer_out2[50] = {0};
@@ -712,7 +711,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-19;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-23;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -979,6 +978,7 @@ void audioProcessingTask(void *parameter) {
     
     snapshotCoeffs(&out1); snapshotCoeffs(&out2); snapshotCoeffs(&out3); snapshotCoeffs(&out4);
     int64_t sumO1=0, sumO2=0, sumO3=0, sumO4=0;
+    int pk[4] = {0, 0, 0, 0};
     for (int i = 0; i < samples; i += 2) {
       // Resolusi penuh 24-bit dari PCM1808 (sebelumnya dipotong ke 16-bit -> desis/kasar di volume kecil).
       float rawL = (float)(rx_raw_buf[i] >> 8) * (1.0f / 8388608.0f);
@@ -1030,12 +1030,16 @@ void audioProcessingTask(void *parameter) {
       
       sumO1 += (int64_t)tx0_buf[i]*tx0_buf[i]; sumO2 += (int64_t)tx0_buf[i+1]*tx0_buf[i+1];
       sumO3 += (int64_t)tx1_buf[i]*tx1_buf[i]; sumO4 += (int64_t)tx1_buf[i+1]*tx1_buf[i+1];
+      { int a0 = abs((int)tx0_buf[i]), a1 = abs((int)tx0_buf[i+1]), a2 = abs((int)tx1_buf[i]), a3 = abs((int)tx1_buf[i+1]);
+        if (a0 > pk[0]) pk[0] = a0; if (a1 > pk[1]) pk[1] = a1; if (a2 > pk[2]) pk[2] = a2; if (a3 > pk[3]) pk[3] = a3; }
     }
     
     g_levelOut1 = (sqrt((float)sumO1/(samples/2))/32768.0f > 0.001) ? constrain((int)(20*log10(sqrt((float)sumO1/(samples/2))/32768.0f)+60), 0, 100) : 0;
     g_levelOut2 = (sqrt((float)sumO2/(samples/2))/32768.0f > 0.001) ? constrain((int)(20*log10(sqrt((float)sumO2/(samples/2))/32768.0f)+60), 0, 100) : 0;
     g_levelOut3 = (sqrt((float)sumO3/(samples/2))/32768.0f > 0.001) ? constrain((int)(20*log10(sqrt((float)sumO3/(samples/2))/32768.0f)+60), 0, 100) : 0;
     g_levelOut4 = (sqrt((float)sumO4/(samples/2))/32768.0f > 0.001) ? constrain((int)(20*log10(sqrt((float)sumO4/(samples/2))/32768.0f)+60), 0, 100) : 0;
+
+    { uint32_t nowMs = millis(); for (int c = 0; c < 4; c++) if (pk[c] >= 29000) g_clipUntil[c] = nowMs + 400; }   // puncak >= ~ -1 dBFS
 
     // Ambil 50 sampel merata dari setiap output stereo setelah DSP selesai.
     // Indeks selalu genap agar pasangan kanal tidak melewati batas buffer.
@@ -1144,13 +1148,13 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-19)
+// TOMBOL FISIK + LED (FINAL-23)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
-enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_BYP, B_SAVE, B_COUNT };
-static const uint8_t BTN_PIN[B_COUNT] = {8, 9, 10, 11, 12, 13, 14, 21, 39};
+enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_COUNT };
+static const uint8_t BTN_PIN[B_COUNT] = {8, 9, 10, 11, 12, 13, 14};
 static const uint8_t LED_PIN[4] = {40, 41, 42, 47};
-#define BTN_SAVE_HOLD_MS 3000   // tombol SIMPAN harus ditahan 3 detik
+static const uint8_t SIG_LED_PIN[4] = {1, 2, 38, 46};   // LED sinyal OUT1..OUT4
 #define VOL_STEP_DB 1.0f
 #define VOL_REPEAT_FIRST_MS 400
 #define VOL_REPEAT_MS 100
@@ -1175,22 +1179,14 @@ static void hwPresetPress(int n) {
   }
 }
 
-static void ledFlashAll(int times) {
-  for (int k = 0; k < times; k++) {
-    for (int i = 0; i < 4; i++) digitalWrite(LED_PIN[i], HIGH);
-    vTaskDelay(pdMS_TO_TICKS(120));
-    for (int i = 0; i < 4; i++) digitalWrite(LED_PIN[i], LOW);
-    vTaskDelay(pdMS_TO_TICKS(120));
-  }
-}
-
 void buttonTask(void *parameter) {
   for (int i = 0; i < B_COUNT; i++) pinMode(BTN_PIN[i], INPUT_PULLUP);
   for (int i = 0; i < 4; i++) { pinMode(LED_PIN[i], OUTPUT); digitalWrite(LED_PIN[i], LOW); }
+  for (int i = 0; i < 4; i++) { ledcAttach(SIG_LED_PIN[i], 5000, 8); ledcWrite(SIG_LED_PIN[i], 0); }   // PWM: kecerahan mengikuti level musik
+  float sigEnv[4] = {0, 0, 0, 0};
   bool stable[B_COUNT] = {false}, cand[B_COUNT] = {false};
   uint8_t cnt[B_COUNT] = {0};
   uint32_t pressedAt[B_COUNT] = {0}, lastRepeat[B_COUNT] = {0};
-  bool saveDone = false;
   while (true) {
     uint32_t now = millis();
     for (int i = 0; i < B_COUNT; i++) {
@@ -1204,21 +1200,11 @@ void buttonTask(void *parameter) {
           else if (i == B_VUP) hwStepMaster(+VOL_STEP_DB);
           else if (i == B_VDN) hwStepMaster(-VOL_STEP_DB);
           else if (i == B_MUTE) { g_hwMute = !g_hwMute; EVSET(EV_HM); }
-          else if (i == B_BYP) { global_bypass = !global_bypass; EVSET(EV_BY); }
-          else if (i == B_SAVE) saveDone = false;
         }
       }
       // tahan tombol volume = naik/turun terus
       if (stable[i] && (i == B_VUP || i == B_VDN) && now - pressedAt[i] > VOL_REPEAT_FIRST_MS && now - lastRepeat[i] >= VOL_REPEAT_MS) {
         lastRepeat[i] = now; hwStepMaster(i == B_VUP ? +VOL_STEP_DB : -VOL_STEP_DB);
-      }
-      // tombol SIMPAN: tahan 3 detik
-      if (i == B_SAVE && stable[i] && !saveDone && now - pressedAt[i] >= BTN_SAVE_HOLD_MS) {
-        saveDone = true;
-        bool ok = saveToNVS();
-        g_savePending = false;
-        EVSET(ok ? EV_SAVED : EV_SAVEERR);
-        ledFlashAll(ok ? 3 : 8);
       }
     }
 
@@ -1230,6 +1216,23 @@ void buttonTask(void *parameter) {
       else if (g_hwMute) on = (g_activePreset == i + 1) && blinkOn;
       else on = (g_activePreset == i + 1);
       digitalWrite(LED_PIN[i], on ? HIGH : LOW);
+    }
+    // LED sinyal per OUT: mati = OUT di-mute; terang mengikuti irama musik; clip = menyala penuh terus
+    {
+      int lv[4] = {g_levelOut1, g_levelOut2, g_levelOut3, g_levelOut4};
+      bool mu[4] = {out1.is_mute, out2.is_mute, out3.is_mute, out4.is_mute};
+      for (int i = 0; i < 4; i++) {
+        uint32_t duty;
+        if (mu[i] || g_hwMute) { sigEnv[i] = 0; duty = 0; }
+        else if ((int32_t)(g_clipUntil[i] - now) > 0) { sigEnv[i] = 1.0f; duty = 255; }
+        else {
+          float t = (lv[i] - 30) / 60.0f;                   // -30 dBFS (redup) .. -6 dBFS (terang penuh)
+          t = t < 0 ? 0 : (t > 1 ? 1 : t);
+          if (t > sigEnv[i]) sigEnv[i] = t; else sigEnv[i] = sigEnv[i] * 0.96f + t * 0.04f;   // naik langsung, turun halus (~0,12 dtk)
+          duty = (uint32_t)(sigEnv[i] * sigEnv[i] * 255.0f);  // kuadrat: lebih enak di mata
+        }
+        ledcWrite(SIG_LED_PIN[i], duty);
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(5));
   }
@@ -1317,8 +1320,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-19 siap.");
-  Serial.println("🔧 BUILD: FINAL-19 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-23 siap.");
+  Serial.println("🔧 BUILD: FINAL-23 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
