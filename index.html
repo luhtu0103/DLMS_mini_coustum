@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>DLMS CUSTOM</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#E6C170">
+    <link rel="stylesheet" href="style.css?v=20261201">
+</head>
+<body>
+
+    <!-- ================= HALAMAN 1: DASHBOARD ================= -->
+    <div id="page-front" class="page active">
+        <div class="header">
+            <div class="title" id="dash-title" onclick="editDeviceName()">DLMS CUSTOM</div>
+            <div class="header-actions">
+                <button class="guide-header-btn" onclick="showPage('page-guide')">?</button>
+                <button class="save-header-btn" id="btn-save" onclick="toggleSaveMode()">SAVE</button>
+                <button class="connect-btn" id="btnConnectBLE" onclick="connectBLE()">CONNECT BLE</button>
+            </div>
+        </div>
+
+        <div class="nav-tabs">
+    <button class="nav-btn in-btn" onclick="openInputSetting('L')">INPUT L</button>
+    <button class="nav-btn in-btn" onclick="openInputSetting('R')">INPUT R</button>
+    <button class="nav-btn out-btn" onclick="openSetting(1)">OUT 1</button>
+    <button class="nav-btn out-btn" onclick="openSetting(2)">OUT 2</button>
+    <button class="nav-btn out-btn" onclick="openSetting(3)">OUT 3</button>
+    <button class="nav-btn out-btn" onclick="openSetting(4)">OUT 4</button>
+    <button class="nav-btn in-btn" style="border-color: var(--neon-green); color: var(--neon-green);" onclick="openRTAPage()">🎤 RTA</button>
+</div>
+
+        <div class="main-dashboard">
+            <div class="left-panel">
+                <div class="meters-wrapper">
+                    <div class="db-scale"><span>+10</span><span>0</span><span>-10</span><span>-20</span><span>-30</span><span>-40</span><span>-60</span></div>
+                    <div class="meters-container">
+                        <div class="group input-group">
+                            <div class="meter-col"><div class="meter-bar-bg active" data-meter="inl"><div class="led-block top-led"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div></div><div class="meter-label">IN L</div></div>
+                            <div class="meter-col"><div class="meter-bar-bg active" data-meter="inr"><div class="led-block top-led"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div></div><div class="meter-label">IN R</div></div>
+                        </div>
+                        <div class="group">
+                            <div class="meter-col"><div class="meter-bar-bg active" data-meter="out1"><div class="led-block top-led"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div></div><div class="meter-label">OUT 1</div></div>
+                            <div class="meter-col"><div class="meter-bar-bg active" data-meter="out2"><div class="led-block top-led"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div></div><div class="meter-label">OUT 2</div></div>
+                            <div class="meter-col"><div class="meter-bar-bg active" data-meter="out3"><div class="led-block top-led"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div></div><div class="meter-label">OUT 3</div></div>
+                            <div class="meter-col"><div class="meter-bar-bg active" data-meter="out4"><div class="led-block top-led"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div><div class="led-block"></div></div><div class="meter-label">OUT 4</div></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- GRID 3x3 MENU -->
+                <div class="quick-grid">
+<button class="quick-btn" onclick="showPage('page-quick')">VOLUME</button><button class="quick-btn" onclick="showPage('page-presets')">EFFECTS</button><button class="quick-btn" onclick="showPage('page-test-tone')">TEST TONE</button>
+<button class="quick-btn" onclick="showPage('page-monitor')">MONITOR</button><button class="quick-btn" onclick="showPage('page-spectrum')">SPECTRUM</button><button class="quick-btn" onclick="showPage('page-notes')">NOTES</button>
+<button class="quick-btn" onclick="showPage('page-system')">SYSTEM</button><button class="quick-btn" onclick="showPage('page-routing')">ROUTING</button><button class="quick-btn" onclick="window.DLMSMusic && DLMSMusic.open()">&#9654; YOUTUBE</button>
+</div>
+            </div>
+
+            <div class="graph-panel osc-container" id="main-graph-panel">
+                <div class="osc-header">
+                    <span>OSCILLOSCOPE 4-OUT</span>
+                    <button id="osc-freeze-btn" class="osc-freeze-btn" onclick="toggleOscFreeze()">❄ FREEZE</button>
+                </div>
+                <canvas id="osc-canvas" aria-label="Oscilloscope output 1 through 4"></canvas>
+                <div class="osc-legend">
+                    <button class="osc-legend-item" data-osc-ch="1" onclick="toggleOscChannel(1)"><span class="osc-dot out1"></span>OUT1</button>
+                    <button class="osc-legend-item" data-osc-ch="2" onclick="toggleOscChannel(2)"><span class="osc-dot out2"></span>OUT2</button>
+                    <button class="osc-legend-item" data-osc-ch="3" onclick="toggleOscChannel(3)"><span class="osc-dot out3"></span>OUT3</button>
+                    <button class="osc-legend-item" data-osc-ch="4" onclick="toggleOscChannel(4)"><span class="osc-dot out4"></span>OUT4</button>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="status-bar">
+            <div class="status-item"><div class="status-dot" id="bleStatusDot"></div> <span id="bleStatusText">BLE: DISCONNECTED</span></div>
+            <div class="status-item">SAMPLE RATE: 48 kHz</div>
+            <div class="status-item">CPU LOAD: 12%</div>
+        </div>
+    </div>
+
+    <!-- ================= HALAMAN 2: SETTING OUTPUT ================= -->
+    <div id="page-setting" class="page">
+        <div class="setting-header">
+            <button class="back-btn" onclick="saveCurrentUI(); showPage('page-front')">⬅ KEMBALI</button>
+            <div class="out-nav">
+                <button class="out-tab active" id="tab-1" onclick="switchTab(1)">OUT 1</button>
+                <button class="out-tab" id="tab-2" onclick="switchTab(2)">OUT 2</button>
+                <button class="out-tab" id="tab-3" onclick="switchTab(3)">OUT 3</button>
+                <button class="out-tab" id="tab-4" onclick="switchTab(4)">OUT 4</button>
+            </div>
+            <button class="link-btn" id="linkToggle" onclick="toggleLink()">🔗 LINK L/R</button>
+        </div>
+        <div class="setting-layout out-landscape-layout">
+            <div class="col-meters">
+                <div class="meter-label">OUT </div>
+                <div class="vu-stack"><div class="mini-vu active"><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div><div class="mini-led"></div></div></div>
+                <div class="graph-utils"><button class="util-btn mute" onclick="toggleMute(this, 'OUT' + currentOut)">MUTE</button><button class="util-btn phase" onclick="togglePhase(this, currentOut)">0°</button></div>
+            </div>
+            <div class="controls-col">
+                <div class="out-tabs">
+                  <button class="out-tab-btn active" data-tab="filter" onclick="switchOutTab('filter')">FILTER</button>
+                  <button class="out-tab-btn" data-tab="eq" onclick="switchOutTab('eq')">EQ</button>
+                  <button class="out-tab-btn" data-tab="dynamics" onclick="switchOutTab('dynamics')">DYNAMICS</button>
+                  <button class="out-tab-btn" data-tab="delay" onclick="switchOutTab('delay')">DELAY</button>
+                  <button class="reset-btn out-reset-btn" type="button" title="Reset pengaturan output ini ke standar" onclick="resetToDefault()">↺ RESET</button>
+                </div>
+                <div class="out-tab-content">
+                  <div class="out-tab-panel active" id="tab-filter"><div class="control-card">
+                    <div class="card-header"><div class="card-title">HPF</div><div><button class="slope-btn active" onclick="setSlope(this, 'HPF')">24</button><button class="slope-btn" onclick="setSlope(this, 'HPF')">12</button><button class="toggle-switch on" id="hpfToggle" onclick="toggleFilter(this)">ON</button></div></div>
+                    <div class="slider-container"><button class="step-btn" onclick="stepValue('hpfFreq', -1)">&lt;</button><input type="range" id="hpfFreq" min="20" max="2000" value="80" oninput="updateGraph()"><button class="step-btn" onclick="stepValue('hpfFreq', 1)">&gt;</button><div class="val-display" id="hpfFreqVal">80Hz</div></div>
+                </div><div class="control-card">
+                    <div class="card-header"><div class="card-title">LPF</div><div><button class="slope-btn active" onclick="setSlope(this, 'LPF')">24</button><button class="slope-btn" onclick="setSlope(this, 'LPF')">12</button><button class="toggle-switch lpf" id="lpfToggle" onclick="toggleFilter(this)">OFF</button></div></div>
+                    <div class="slider-container"><button class="step-btn" onclick="stepValue('lpfFreq', -10)">&lt;</button><input type="range" id="lpfFreq" min="20" max="20000" value="20000" oninput="updateGraph()"><button class="step-btn" onclick="stepValue('lpfFreq', 10)">&gt;</button><div class="val-display" id="lpfFreqVal">20kHz</div></div>
+                </div></div>
+                  <div class="out-tab-panel" id="tab-eq"><div class="control-card">
+                    <div class="card-header"><div class="card-title">PEQ (3-BAND)</div></div>
+                    <div class="peq-row"><span class="peq-label">1</span><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq1_freq', -10)">&lt;</button><input class="peq-slider" type="range" id="peq1_freq" min="20" max="20000" value="100" oninput="updateGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq1_freq', 10)">&gt;</button><div class="peq-text" id="peq1_freqVal" style="color:var(--neon-blue);">100</div></div><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq1_gain', -1)">&lt;</button><input class="peq-slider" type="range" id="peq1_gain" min="-15" max="15" value="0" oninput="updateGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq1_gain', 1)">&gt;</button><div class="peq-text" id="peq1_gainVal">0</div></div></div>
+                    <div class="peq-row"><span class="peq-label">2</span><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq2_freq', -10)">&lt;</button><input class="peq-slider" type="range" id="peq2_freq" min="20" max="20000" value="1000" oninput="updateGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq2_freq', 10)">&gt;</button><div class="peq-text" id="peq2_freqVal" style="color:var(--neon-blue);">1.0k</div></div><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq2_gain', -1)">&lt;</button><input class="peq-slider" type="range" id="peq2_gain" min="-15" max="15" value="0" oninput="updateGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq2_gain', 1)">&gt;</button><div class="peq-text" id="peq2_gainVal">0</div></div></div>
+                    <div class="peq-row"><span class="peq-label">3</span><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq3_freq', -10)">&lt;</button><input class="peq-slider" type="range" id="peq3_freq" min="20" max="20000" value="5000" oninput="updateGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq3_freq', 10)">&gt;</button><div class="peq-text" id="peq3_freqVal" style="color:var(--neon-blue);">5.0k</div></div><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq3_gain', -1)">&lt;</button><input class="peq-slider" type="range" id="peq3_gain" min="-15" max="15" value="0" oninput="updateGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('peq3_gain', 1)">&gt;</button><div class="peq-text" id="peq3_gainVal">0</div></div></div>
+                </div></div>
+                  <div class="out-tab-panel" id="tab-dynamics"><div class="control-card">
+                    <div class="card-header">
+                        <div class="card-title">COMPRESSOR</div>
+                        <button class="toggle-switch" id="compToggle" onclick="toggleComp(this)">OFF</button>
+                    </div>
+                    <div class="peq-row compressor-row">
+                        <span class="peq-label">THR</span>
+                        <input type="range" id="compThresh" min="-60" max="0" value="-20" oninput="updateComp('COMP_THRESH', this.value)">
+                        <div class="peq-text" id="compThreshVal">-20</div>
+                    </div>
+                    <div class="peq-row compressor-row">
+                        <span class="peq-label">RAT</span>
+                        <input type="range" id="compRatio" min="1" max="20" step="0.5" value="4" oninput="updateComp('COMP_RATIO', this.value)">
+                        <div class="peq-text" id="compRatioVal">4.0</div>
+                    </div>
+                    <div class="peq-row compressor-row">
+                        <span class="peq-label">ATK</span>
+                        <input type="range" id="compAtk" min="1" max="100" value="10" oninput="updateComp('COMP_ATK', this.value)">
+                        <div class="peq-text" id="compAtkVal">10</div>
+                    </div>
+                    <div class="peq-row compressor-row">
+                        <span class="peq-label">REL</span>
+                        <input type="range" id="compRel" min="50" max="1000" value="200" oninput="updateComp('COMP_REL', this.value)">
+                        <div class="peq-text" id="compRelVal">200</div>
+                    </div>
+                </div><div class="control-card"><div class="card-header"><div class="card-title">LIMITER</div><button class="toggle-switch on" id="limToggle" onclick="toggleFilter(this)" style="padding:0 4px;">ON</button></div><div class="slider-container"><button class="step-btn" onclick="stepValue('limit', -1)">&lt;</button><input type="range" id="limit" min="-20" max="0" value="0" oninput="updateVal('limit', 'dB')"><button class="step-btn" onclick="stepValue('limit', 1)">&gt;</button><div class="val-display" id="limitVal">0</div></div></div></div>
+                  <div class="out-tab-panel" id="tab-delay"><div class="control-card"><div class="card-header"><div class="card-title">DELAY</div></div><div class="slider-container"><button class="step-btn" onclick="stepValue('delay', -0.1)">&lt;</button><input type="range" id="delay" min="0" max="10" step="0.1" value="0" oninput="updateVal('delay', 'ms')"><button class="step-btn" onclick="stepValue('delay', 0.1)">&gt;</button><div class="val-display" id="delayVal">0</div></div></div><div class="control-card"><div class="card-header"><div class="card-title">OUTPUT GAIN</div></div><div class="slider-container"><button class="step-btn" onclick="stepValue('gain', -1)">&lt;</button><input type="range" id="gain" min="-60" max="12" value="0" oninput="updateVal('gain', 'dB')"><button class="step-btn" onclick="stepValue('gain', 1)">&gt;</button><div class="val-display" id="gainVal" style="color:var(--neon-blue);">0</div></div></div></div>
+                </div>
+            </div>
+            <div class="col-graph">
+                <div class="graph-header"><span>RESPONSE CURVE</span><span class="graph-mode-label">FR</span></div>
+                <div class="svg-container"><svg viewBox="0 0 200 100" preserveAspectRatio="none" width="100%" height="100%"><line x1="0" y1="20" x2="200" y2="20" class="grid-line"/><line x1="0" y1="40" x2="200" y2="40" class="grid-line"/><line x1="0" y1="60" x2="200" y2="60" class="grid-line"/><line x1="0" y1="80" x2="200" y2="80" class="grid-line"/><line x1="15" y1="0" x2="15" y2="100" class="grid-line-vert"/><line x1="40" y1="0" x2="40" y2="100" class="grid-line-vert"/><line x1="65" y1="0" x2="65" y2="100" class="grid-line-vert"/><line x1="95" y1="0" x2="95" y2="100" class="grid-line-vert"/><line x1="125" y1="0" x2="125" y2="100" class="grid-line-vert"/><line x1="160" y1="0" x2="160" y2="100" class="grid-line-vert"/><line x1="185" y1="0" x2="185" y2="100" class="grid-line-vert"/><text x="15" y="98" class="axis-text" text-anchor="middle">50</text><text x="40" y="98" class="axis-text" text-anchor="middle">100</text><text x="65" y="98" class="axis-text" text-anchor="middle">250</text><text x="95" y="98" class="axis-text" text-anchor="middle">1k</text><text x="125" y="98" class="axis-text" text-anchor="middle">3k</text><text x="160" y="98" class="axis-text" text-anchor="middle">8k</text><text x="185" y="98" class="axis-text" text-anchor="middle">16k</text><line x1="0" y1="50" x2="200" y2="50" stroke="#ffffff" stroke-width="0.5" stroke-dasharray="2,2" opacity="0.3"/><path id="curvePath" d="M 0 50 L 200 50" fill="none" stroke="var(--color-out1)" stroke-width="2" filter="drop-shadow(0 0 3px var(--color-out1))"/><circle id="hpfNode" cx="30" cy="100" r="3" fill="#fff" opacity="0"/><circle id="lpfNode" cx="200" cy="50" r="3" fill="#fff" opacity="0"/></svg></div>
+            </div>
+        </div>
+    </div><!-- /page-setting -->
+
+<!-- ================= HALAMAN 3: SETTING INPUT ================= -->
+    <div id="page-input-setting" class="page">
+        <div class="setting-header">
+            <button class="back-btn" onclick="saveInputUI(); showPage('page-front')">⬅ KEMBALI</button>
+            <div class="out-nav">
+                <button class="out-tab active" id="tab-in-L" onclick="switchInputTab('L')">INPUT L</button>
+                <button class="out-tab" id="tab-in-R" onclick="switchInputTab('R')">INPUT R</button>
+            </div>
+            <div style="width: 50px;"></div>
+        </div>
+        <div class="setting-layout">
+            <div class="controls-col">
+                <div class="control-card"><div class="card-header"><div class="card-title">INPUT TRIM (GAIN)</div></div><div class="slider-container"><button class="step-btn" onclick="stepValue('inputGain', -1)">&lt;</button><input type="range" id="inputGain" min="-20" max="20" value="0" oninput="updateInputVal('inputGain', 'dB')"><button class="step-btn" onclick="stepValue('inputGain', 1)">&gt;</button><div class="val-display" id="inputGainVal">0 dB</div></div></div>
+                <div class="control-card"><div class="card-header"><div class="card-title">INPUT MUTE</div><button class="toggle-switch on" id="inputMuteToggle" onclick="toggleInputMute(this)">ON</button></div></div>
+                <div class="control-card"><div class="card-header"><div class="card-title">INPUT PEQ (1-BAND)</div></div><div class="peq-row"><span class="peq-label">F</span><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('in_peq_freq', -10)">&lt;</button><input class="peq-slider" type="range" id="in_peq_freq" min="20" max="20000" value="1000" oninput="updateInputGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('in_peq_freq', 10)">&gt;</button><div class="peq-text" id="in_peq_freqVal" style="color:var(--neon-blue);">1.0k</div></div><div class="slider-container" style="width: 45%;"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('in_peq_gain', -1)">&lt;</button><input class="peq-slider" type="range" id="in_peq_gain" min="-15" max="15" value="0" oninput="updateInputGraph()"><button class="step-btn" style="width:14px; height:14px; font-size:8px;" onclick="stepValue('in_peq_gain', 1)">&gt;</button><div class="peq-text" id="in_peq_gainVal">0</div></div></div></div>
+            </div>
+            <div class="graph-col" style="padding: 10px; align-items: center;">
+                <h3 style="color: var(--text-dim); font-size: 10px; text-align: center; margin: 0 0 10px 0;">SPECTRUM ANALYZER</h3>
+                <div class="spectrum-container" style="display: flex; justify-content: space-between; align-items: flex-end; height: 80%; width: 100%; border-bottom: 1px solid #1a2a40; padding-bottom: 2px;">
+                    <div class="spectrum-bar" id="spec-bar-0" style="width: 10%; height: 0%; background: var(--neon-blue); transition: height 0.1s; border-radius: 2px 2px 0 0;"></div>
+                    <div class="spectrum-bar" id="spec-bar-1" style="width: 10%; height: 0%; background: var(--neon-blue); transition: height 0.1s; border-radius: 2px 2px 0 0;"></div>
+                    <div class="spectrum-bar" id="spec-bar-2" style="width: 10%; height: 0%; background: var(--neon-blue); transition: height 0.1s; border-radius: 2px 2px 0 0;"></div>
+                    <div class="spectrum-bar" id="spec-bar-3" style="width: 10%; height: 0%; background: var(--neon-blue); transition: height 0.1s; border-radius: 2px 2px 0 0;"></div>
+                    <div class="spectrum-bar" id="spec-bar-4" style="width: 10%; height: 0%; background: var(--neon-blue); transition: height 0.1s; border-radius: 2px 2px 0 0;"></div>
+                    <div class="spectrum-bar" id="spec-bar-5" style="width: 10%; height: 0%; background: var(--neon-blue); transition: height 0.1s; border-radius: 2px 2px 0 0;"></div>
+                    <div class="spectrum-bar" id="spec-bar-6" style="width: 10%; height: 0%; background: var(--neon-blue); transition: height 0.1s; border-radius: 2px 2px 0 0;"></div>
+                </div>
+                <div style="display: flex; justify-content: space-between; width: 100%; font-size: 7px; color: var(--text-dim); margin-top: 5px;">
+                    <span>60</span><span>150</span><span>400</span><span>1k</span><span>2.4k</span><span>6k</span><span>15k</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ================= HALAMAN RTA KHUSUS (FIXED) ================= -->
+<div id="page-rta" class="page">
+    <div class="setting-header">
+        <button class="back-btn" onclick="closeRTAPage()">⬅ KEMBALI</button>
+        <div class="title" style="font-size: 12px;">🎤 REAL-TIME ANALYZER</div>
+        <button class="link-btn" id="rta-toggle-btn" onclick="toggleRTA()">🎤 MULAI</button>
+    </div>
+    
+    <div style="flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 10px; overflow-y: auto; min-height: 0;">
+        
+        <!-- Status & Smooth Control -->
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
+            <div id="rta-status" style="font-size: 10px; color: var(--text-dim);">Tekan MULAI untuk aktifkan mikrofon HP</div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+                <span style="font-size: 9px; color: var(--text-dim);">SMOOTH:</span>
+                <input type="range" id="rta-smooth" min="0" max="95" value="80" style="width: 80px; height: 4px;" oninput="updateRTASmoothing(this.value)">
+                <span id="rta-smooth-val" style="font-size: 9px; color: var(--neon-blue); min-width: 30px;">80%</span>
+            </div>
+        </div>
+
+        <!-- RTA Sensitivity / Noise Gate -->
+        <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding: 2px 0;">
+            <span style="font-size: 9px; color: var(--text-dim); white-space: nowrap;">SENSITIVITAS:</span>
+            <input type="range" id="rta-sensitivity" min="1" max="10" step="1" value="5" aria-label="Sensitivitas RTA" style="flex: 1; min-width: 60px; max-width: 180px; height: 4px;" oninput="updateRTASensitivity(this.value)">
+            <span id="rta-sensitivity-val" style="font-size: 9px; color: var(--neon-blue); min-width: 28px;">5/10</span>
+            <span style="font-size: 9px; color: var(--text-dim);">Noise gate</span>
+        </div>
+        
+        <!-- PEAK & RMS Display -->
+        <div style="display: flex; justify-content: space-between; font-size: 10px; flex-shrink: 0;">
+            <span style="color: var(--neon-yellow);">PEAK: <span id="rta-peak-db">-∞ dB</span></span>
+            <span style="color: var(--neon-green);">RMS: <span id="rta-rms-db">-∞ dB</span></span>
+        </div>
+        
+        <!-- Spectrum Container (FIXED: dengan max-height & overflow hidden) -->
+        <div style="flex: 1; min-height: 200px; max-height: 50vh; background: #03060a; border: 1px solid #1a2a40; border-radius: 6px; padding: 10px 10px 5px 10px; display: flex; flex-direction: column; overflow: hidden;">
+            
+            <!-- Area Bar Spectrum -->
+            <div style="flex: 1; display: flex; justify-content: space-between; align-items: flex-end; gap: 2px; overflow: hidden; border-bottom: 1px solid #1a2a40; padding-bottom: 5px;">
+                <div class="rta-bar" id="rta-bar-0" style="flex: 1; height: 0%; background: var(--neon-blue); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-1" style="flex: 1; height: 0%; background: var(--neon-blue); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-2" style="flex: 1; height: 0%; background: var(--neon-blue); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-3" style="flex: 1; height: 0%; background: var(--neon-blue); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-4" style="flex: 1; height: 0%; background: var(--neon-green); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-5" style="flex: 1; height: 0%; background: var(--neon-green); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-6" style="flex: 1; height: 0%; background: var(--neon-green); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-7" style="flex: 1; height: 0%; background: var(--neon-green); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-8" style="flex: 1; height: 0%; background: var(--neon-yellow); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-9" style="flex: 1; height: 0%; background: var(--neon-yellow); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-10" style="flex: 1; height: 0%; background: var(--neon-yellow); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-11" style="flex: 1; height: 0%; background: var(--neon-yellow); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-12" style="flex: 1; height: 0%; background: var(--neon-red); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-13" style="flex: 1; height: 0%; background: var(--neon-red); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-14" style="flex: 1; height: 0%; background: var(--neon-red); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+                <div class="rta-bar" id="rta-bar-15" style="flex: 1; height: 0%; background: var(--neon-red); transition: height 0.05s; border-radius: 2px 2px 0 0; max-height: 100%;"></div>
+            </div>
+            
+            <!-- Label Frekuensi (10 label untuk 16 bar) -->
+            <div style="position: relative; width: 100%; height: 12px; font-size: 7px; color: var(--text-dim); margin-top: 5px;">
+                <span style="position:absolute;left:0;transform:none;">31</span>
+                <span style="position:absolute;left:22%;transform:translateX(-50%);">125</span>
+                <span style="position:absolute;left:44.5%;transform:translateX(-50%);">500</span>
+                <span style="position:absolute;left:67%;transform:translateX(-50%);">2k</span>
+                <span style="position:absolute;left:89.5%;transform:translateX(-50%);">8k</span>
+                <span style="position:absolute;right:0;">16k</span>
+            </div>
+        </div>
+        
+        <!-- Panel Info (FIXED: tidak akan tertutup bar) -->
+        <div style="display: flex; gap: 10px; flex-shrink: 0;">
+            <div style="flex: 1; background: var(--panel-bg); padding: 8px; border-radius: 4px; border: 1px solid #1a2a40;">
+                <div style="color: var(--neon-blue); font-weight: bold; margin-bottom: 4px; font-size: 9px;">💡 CARA PAKAI</div>
+                <div style="font-size: 8px; color: var(--text-dim); line-height: 1.4;">
+                    <div>1. Tekan MULAI → Izinkan mic</div>
+                    <div>2. Arahkan mic ke speaker</div>
+                    <div>3. Putar Pink Noise / Musik</div>
+                    <div>4. Sesuaikan EQ sampai rata</div>
+                </div>
+            </div>
+            <div style="flex: 1; background: var(--panel-bg); padding: 8px; border-radius: 4px; border: 1px solid #1a2a40;">
+                <div style="color: var(--neon-green); font-weight: bold; margin-bottom: 4px; font-size: 9px;">📊 LEGENDA</div>
+                <div style="font-size: 8px; color: var(--text-dim); line-height: 1.4;">
+                    <div><span style="color: var(--neon-blue);">■</span> Sub-Bass (31-250 Hz)</div>
+                    <div><span style="color: var(--neon-green);">■</span> Mid (500-2k Hz)</div>
+                    <div><span style="color: var(--neon-yellow);">■</span> High-Mid (4-8k Hz)</div>
+                    <div><span style="color: var(--neon-red);">■</span> Treble (8k-16k Hz)</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ================= HALAMAN QUICK ACCESS (PINDAHAN) ================= -->
+<!-- ================= HALAMAN QUICK ACCESS (MIXER STYLE) ================= -->
+<div id="page-quick" class="page">
+    <div class="setting-header">
+        <button class="back-btn" onclick="showPage('page-front')">⬅ DASHBOARD</button>
+        <div class="title" style="font-size: 12px;">OUTPUT MIXER</div>
+        <button class="guide-header-btn" onclick="showPage('page-guide')">?</button>
+    </div>
+    <div class="mixer-container" id="mixer-container">
+        <!-- Channel strips dibuat otomatis oleh JavaScript -->
+    </div>
+    <div class="status-bar">
+        <div class="status-item">4-CHANNEL MIXER</div>
+        <div class="status-item">SAMPLE RATE: 48 kHz</div>
+        <div class="status-item">MODE: BI-AMP</div>
+    </div>
+</div>
+
+<div id="page-presets" class="page">
+    <div class="sub-page-header">
+        <button class="back-btn" onclick="showPage('page-front')">⬅ DASHBOARD</button>
+        <div class="sub-page-title">EFFECT PRESETS</div>
+        <button class="guide-header-btn" onclick="showPage('page-guide')">?</button>
+    </div>
+
+    <div class="sub-page-content">
+        <!-- QUICK SCENES: 3 columns x 2 rows -->
+        <div class="feature-card">
+            <div class="feature-card-title">🎨 QUICK SCENES</div>
+            <div class="scenes-grid">
+                <div class="scene-card" data-scene="flat" onclick="applyScene('flat')" style="--scene-color: var(--neon-blue); --scene-glow: rgba(0,229,255,0.4);"><div class="scene-icon">🎯</div><div class="scene-name">FLAT</div><div class="scene-desc">Netral</div></div>
+                <div class="scene-card" data-scene="bass" onclick="applyScene('bass')" style="--scene-color: var(--neon-red); --scene-glow: rgba(255,0,51,0.4);"><div class="scene-icon">🔊</div><div class="scene-name">BASS</div><div class="scene-desc">Nendang</div></div>
+                <div class="scene-card" data-scene="vocal" onclick="applyScene('vocal')" style="--scene-color: var(--neon-yellow); --scene-glow: rgba(255,170,0,0.4);"><div class="scene-icon">🎤</div><div class="scene-name">VOCAL</div><div class="scene-desc">Jelas</div></div>
+                <div class="scene-card" data-scene="rock" onclick="applyScene('rock')" style="--scene-color: #ff4444; --scene-glow: rgba(255,68,68,0.4);"><div class="scene-icon">🎸</div><div class="scene-name">ROCK</div><div class="scene-desc">Punchy</div></div>
+                <div class="scene-card" data-scene="electronic" onclick="applyScene('electronic')" style="--scene-color: #aa00ff; --scene-glow: rgba(170,0,255,0.4);"><div class="scene-icon">🎧</div><div class="scene-name">EDM</div><div class="scene-desc">Electronic</div></div>
+                <div class="scene-card" data-scene="acoustic" onclick="applyScene('acoustic')" style="--scene-color: var(--neon-green); --scene-glow: rgba(0,255,136,0.4);"><div class="scene-icon">🎻</div><div class="scene-name">JAZZ</div><div class="scene-desc">Natural</div></div>
+            </div>
+        </div>
+        <div class="section-divider">USER PRESETS</div>
+        <div class="feature-card">
+            <div class="feature-card-title">💾 SAVED</div>
+            <div class="preset-large-grid">
+                <button class="preset-large-btn" id="preset-btn-p1" onclick="loadPreset(1)">P1</button>
+                <button class="preset-large-btn" id="preset-btn-p2" onclick="loadPreset(2)">P2</button>
+                <button class="preset-large-btn" id="preset-btn-p3" onclick="loadPreset(3)">P3</button>
+                <button class="preset-large-btn" id="preset-btn-p4" onclick="loadPreset(4)">P4</button>
+            </div>
+            <div style="font-size: 7px; color: var(--text-dim); margin-top: 4px; text-align: center;">
+                Tekan <b style="color: var(--neon-green);">SAVE</b> → pilih P1-P4
+            </div>
+        </div><button class="big-toggle-btn" id="bypass-all-btn" onclick="toggleAllBypass()">
+            ⚡ BYPASS ALL EFFECTS
+        </button>
+    </div>
+</div>
+
+<div id="page-test-tone" class="page">
+    <div class="sub-page-header">
+        <button class="back-btn" onclick="showPage('page-front')">⬅ DASHBOARD</button>
+        <div class="sub-page-title">TEST TONE</div>
+        <button class="guide-header-btn" onclick="showPage('page-guide')">?</button>
+    </div>
+    <div class="sub-page-content">
+        <div class="tone-status-display">
+            <div class="tone-status-left">
+                <div class="tone-status-icon" id="tone-status-icon">🔇</div>
+                <div class="tone-status-text"><div class="tone-status-label">STATUS</div><div class="tone-status-value" id="tone-status-text">OFF</div></div>
+            </div>
+            <div class="tone-status-right"><div class="tone-status-label">FREQUENCY</div><div class="tone-freq-display" id="tone-freq-display">—</div></div>
+        </div>
+        <div class="feature-card">
+            <div class="feature-card-title">🎵 SIGNAL MODE</div>
+            <div class="tone-mode-selector">
+                <button class="tone-mode-btn off-btn active" id="tone-off" onclick="setToneMode('off')">🔇 OFF</button>
+                <button class="tone-mode-btn pink-btn" id="tone-pink" onclick="setToneMode('pink')">🌸 PINK</button>
+                <button class="tone-mode-btn sine-btn" id="tone-sine" onclick="setToneMode('sine')">〰️ SINE</button>
+            </div>
+        </div>
+        <div class="feature-card" id="freq-selector-card">
+            <div class="feature-card-title">📊 SINE FREQUENCY</div>
+            <div class="freq-grid">
+                <button class="freq-btn" data-freq="100" onclick="setToneFreq(100)">100 Hz</button>
+                <button class="freq-btn" data-freq="250" onclick="setToneFreq(250)">250 Hz</button>
+                <button class="freq-btn" data-freq="500" onclick="setToneFreq(500)">500 Hz</button>
+                <button class="freq-btn active" data-freq="1000" onclick="setToneFreq(1000)">1 kHz</button>
+                <button class="freq-btn" data-freq="2000" onclick="setToneFreq(2000)">2 kHz</button>
+                <button class="freq-btn" data-freq="5000" onclick="setToneFreq(5000)">5 kHz</button>
+                <button class="freq-btn" data-freq="10000" onclick="setToneFreq(10000)">10 kHz</button>
+                <button class="freq-btn" data-freq="15000" onclick="setToneFreq(15000)">15 kHz</button>
+            </div>
+        </div>
+        <div class="feature-card">
+            <div class="feature-card-title">🔊 OUTPUT VOLUME</div>
+            <div class="tone-volume-row"><span class="tone-volume-label">LEVEL</span><input type="range" id="tone-volume" min="-60" max="0" value="-12" step="1" oninput="updateToneVolume(this.value)"><span class="tone-volume-value" id="tone-volume-val">-12 dB</span></div>
+        </div>
+        <div class="tone-info-box"><b>💡 CARA PAKAI:</b><br>• <b>PINK NOISE</b> → Untuk RTA & tuning speaker<br>• <b>SINE WAVE</b> → Untuk test phase & delay<br>• Geser <b>VOLUME</b> untuk mengatur level output<br>• Buka halaman <b>RTA</b> untuk melihat analisis frekuensi</div>
+    </div>
+</div>
+
+
+<!-- ================= HALAMAN: SYSTEM ================= -->
+<div id="page-system" class="page">
+<div class="sub-page-header"><button class="back-btn" onclick="showPage('page-front')">⬅ DASHBOARD</button><div class="sub-page-title">SYSTEM</div><button class="guide-header-btn" onclick="showPage('page-guide')">?</button></div>
+<div class="sub-page-content">
+<div class="sys-section"><div class="sys-section-title">💾 STORAGE</div><div class="sys-grid">
+<button class="sys-btn-modern save" onclick="saveToNVS()"><span class="sys-icon">💾</span><span>SAVE TO ESP32</span></button>
+<button class="sys-btn-modern load" onclick="loadFromNVS()"><span class="sys-icon">📂</span><span>LOAD FROM ESP32</span></button>
+<button class="sys-btn-modern backup" onclick="saveBackupLocal()"><span class="sys-icon">📱</span><span>BACKUP TO HP</span></button>
+<button class="sys-btn-modern restore" onclick="restoreBackupLocal()"><span class="sys-icon">🔄</span><span>RESTORE FROM HP</span></button>
+</div></div>
+<div class="sys-section"><div class="sys-section-title">⚙️ DEVICE</div><div class="sys-grid">
+<button class="sys-btn-modern rename" onclick="renameDevice()"><span class="sys-icon">✏️</span><span>RENAME DEVICE</span></button>
+<button class="sys-btn-modern reset" onclick="resetFactory()"><span class="sys-icon">⚠️</span><span>FACTORY RESET</span></button>
+</div></div>
+<div class="sys-section"><div class="sys-section-title">ℹ️ INFO</div><div class="sys-info-box">
+<div class="sys-info-row"><span class="sys-info-label">📱 APP</span><span class="sys-info-value">DLMS CUSTOM</span></div>
+<div class="sys-info-row"><span class="sys-info-label">🔌 FIRMWARE</span><span class="sys-info-value" id="sys-fw-ver">Belum terhubung</span></div>
+<div class="sys-info-row"><span class="sys-info-label">📡 BLE</span><span class="sys-info-value disconnected" id="sys-ble-status">DISCONNECTED</span></div>
+<div class="sys-info-row"><span class="sys-info-label">🎛️ MODE</span><span class="sys-info-value">BI-AMP 4-CH</span></div>
+<div class="sys-info-row"><span class="sys-info-label">🎵 SAMPLE RATE</span><span class="sys-info-value" id="sys-sample-rate">Belum terdeteksi</span></div>
+<div class="sys-info-row"><span class="sys-info-label">📦 PRESETS</span><span class="sys-info-value" id="sys-preset-count">0/4 saved</span></div>
+</div><div style="font-size:8px;color:var(--text-dim);margin-top:4px">Versi firmware dan sample rate ditampilkan setelah perangkat mengirim INFO melalui BLE.</div></div>
+</div></div>
+
+<!-- ================= HALAMAN: MONITOR ================= -->
+<div id="page-monitor" class="page">
+    <div class="sub-page-header">
+        <button class="back-btn" onclick="showPage('page-front')">⬅ DASHBOARD</button>
+        <div class="sub-page-title">🖥️ MONITOR</div>
+        <div style="font-size:9px;color:var(--neon-green);font-weight:bold"><span class="live-indicator"></span> LIVE</div>
+    </div>
+    <div class="monitor-content">
+        <div class="scope-section">
+            <div class="scope-header"><span class="scope-title">📈 OSCILLOSCOPE (IN L)</span><span class="scope-trigger" id="scope-trigger" onclick="toggleScopeFreeze()">▶ AUTO</span></div>
+            <canvas id="scope-canvas"></canvas>
+        </div>
+        <div class="meter-section">
+            <div class="meter-title">🎚️ PEAK LEVEL METER</div>
+            <div class="meter-grid">
+                <div class="meter-channel"><div class="meter-bar-wrapper" id="meter-inL"><div class="meter-peak-hold" id="peak-inL" style="bottom:0%"></div></div><div class="meter-label">IN L</div><div class="meter-db" id="db-inL">-∞</div></div>
+                <div class="meter-channel"><div class="meter-bar-wrapper" id="meter-inR"><div class="meter-peak-hold" id="peak-inR" style="bottom:0%"></div></div><div class="meter-label">IN R</div><div class="meter-db" id="db-inR">-∞</div></div>
+                <div class="meter-channel"><div class="meter-bar-wrapper" id="meter-out1"><div class="meter-peak-hold" id="peak-out1" style="bottom:0%"></div></div><div class="meter-label" style="color:var(--color-out1)">OUT 1</div><div class="meter-db" id="db-out1">-∞</div></div>
+                <div class="meter-channel"><div class="meter-bar-wrapper" id="meter-out2"><div class="meter-peak-hold" id="peak-out2" style="bottom:0%"></div></div><div class="meter-label" style="color:var(--color-out2)">OUT 2</div><div class="meter-db" id="db-out2">-∞</div></div>
+                <div class="meter-channel"><div class="meter-bar-wrapper" id="meter-out3"><div class="meter-peak-hold" id="peak-out3" style="bottom:0%"></div></div><div class="meter-label" style="color:var(--color-out3)">OUT 3</div><div class="meter-db" id="db-out3">-∞</div></div>
+                <div class="meter-channel"><div class="meter-bar-wrapper" id="meter-out4"><div class="meter-peak-hold" id="peak-out4" style="bottom:0%"></div></div><div class="meter-label" style="color:var(--color-out4)">OUT 4</div><div class="meter-db" id="db-out4">-∞</div></div>
+            </div>
+        </div>
+        <div class="spectrum-mini-section">
+            <div class="spectrum-mini-header"><span>📊 SPECTRUM ANALYZER</span><span id="spectrum-peak-label">PEAK: —</span></div>
+            <div class="spectrum-mini-bars"><div class="spectrum-mini-bar" id="sm-bar-0" style="height:0%"></div><div class="spectrum-mini-bar" id="sm-bar-1" style="height:0%"></div><div class="spectrum-mini-bar" id="sm-bar-2" style="height:0%"></div><div class="spectrum-mini-bar" id="sm-bar-3" style="height:0%"></div><div class="spectrum-mini-bar" id="sm-bar-4" style="height:0%"></div><div class="spectrum-mini-bar" id="sm-bar-5" style="height:0%"></div><div class="spectrum-mini-bar" id="sm-bar-6" style="height:0%"></div></div>
+            <div class="spectrum-mini-labels"><span>60</span><span>150</span><span>400</span><span>1k</span><span>2.4k</span><span>6k</span><span>15k</span></div>
+        </div>
+        <div class="monitor-status-bar">
+            <div class="status-item-monitor">🔴 CLIP: <span class="value" id="clip-count">0</span></div>
+            <div class="status-item-monitor">🟢 RMS: <span class="value" id="rms-display">-∞ dB</span></div>
+            <div class="status-item-monitor">⏱️ SR: <span class="value">48 kHz</span></div>
+            <div class="status-item-monitor">📡 BLE: <span class="value" id="monitor-ble-status">OFF</span></div>
+        </div>
+    </div>
+</div>
+
+
+<!-- ================= HALAMAN: SPECTRUM 4-OUT ================= -->
+<div id="page-spectrum" class="page">
+<div class="spec-header"><button class="back-btn" onclick="showPage('page-front')">⬅ DASH</button><div class="spec-title">📊 SPECTRUM 4-OUT</div><div class="spec-controls"><button class="spec-ctrl-btn" id="spec-freeze-btn" onclick="toggleSpectrumFreeze()">❄ FREEZE</button><button class="spec-ctrl-btn" id="spec-sim-btn" onclick="toggleSpectrumSim()">🧪 SIM</button><button class="spec-ctrl-btn" onclick="aiSpectrumAnalysis()">🪄 AI</button></div></div>
+<div class="spec-canvas-wrapper"><canvas id="spectrumCanvas"></canvas><div class="spec-ai-panel" id="spec-ai-panel"><span class="ai-close" onclick="document.getElementById('spec-ai-panel').classList.remove('show')">✕</span><div class="ai-title">🤖 AI ANALYSIS</div><div id="spec-ai-content">Menganalisis...</div></div></div>
+<div class="spec-smooth-slider"><span>SMOOTH</span><input type="range" id="spec-smooth" min="0" max="95" value="70" oninput="updateSpecSmooth(this.value)"><span id="spec-smooth-val" style="color:#fff;min-width:30px">70%</span></div>
+<div class="spec-legend"><div class="legend-item" data-ch="1" onclick="toggleSpecChannel(1)"><span class="dot"></span>OUT 1</div><div class="legend-item" data-ch="2" onclick="toggleSpecChannel(2)"><span class="dot"></span>OUT 2</div><div class="legend-item" data-ch="3" onclick="toggleSpecChannel(3)"><span class="dot"></span>OUT 3</div><div class="legend-item" data-ch="4" onclick="toggleSpecChannel(4)"><span class="dot"></span>OUT 4</div></div>
+<div class="spec-footer"><span>PEAK: <span class="val" id="spec-peak">-∞ dB</span></span><span>RMS: <span class="val" id="spec-rms">-∞ dB</span></span><span>SR: <span class="val">48 kHz</span></span><span>BLE: <span class="val" id="spec-ble">OFF</span></span></div>
+</div>
+
+<!-- ================= HALAMAN: ROUTING ================= -->
+<div id="page-routing" class="page">
+  <div class="sub-page-header routing-header">
+    <button class="back-btn" onclick="showPage('page-front')">⬅ DASHBOARD</button>
+    <div class="sub-page-title">⌘ ROUTING</div>
+    <button class="guide-header-btn" onclick="showPage('page-guide')">?</button>
+  </div>
+
+  <div class="routing-pro-layout">
+    <main class="routing-main-panel routing-panel" id="routing-matrix">
+      <h3>▦ ROUTING MATRIX <span>(INPUT → OUTPUT)</span></h3>
+      <div class="routing-matrix-wrap">
+        <div class="routing-matrix-grid">
+          <div class="matrix-corner">INPUT \ OUTPUT</div>
+          <div class="matrix-output out1">OUT 1</div><div class="matrix-output out2">OUT 2</div><div class="matrix-output out3">OUT 3</div><div class="matrix-output out4">OUT 4</div>
+          <div class="matrix-input">L (Left)</div>
+          <button class="route-node" id="route-1-L" aria-label="Toggle input L to output 1" onclick="setRouting(1, 'L', true)"></button>
+          <button class="route-node" id="route-2-L" aria-label="Toggle input L to output 2" onclick="setRouting(2, 'L', true)"></button>
+          <button class="route-node" id="route-3-L" aria-label="Toggle input L to output 3" onclick="setRouting(3, 'L', true)"></button>
+          <button class="route-node" id="route-4-L" aria-label="Toggle input L to output 4" onclick="setRouting(4, 'L', true)"></button>
+          <div class="matrix-input">R (Right)</div>
+          <button class="route-node" id="route-1-R" aria-label="Toggle input R to output 1" onclick="setRouting(1, 'R', true)"></button>
+          <button class="route-node" id="route-2-R" aria-label="Toggle input R to output 2" onclick="setRouting(2, 'R', true)"></button>
+          <button class="route-node" id="route-3-R" aria-label="Toggle input R to output 3" onclick="setRouting(3, 'R', true)"></button>
+          <button class="route-node" id="route-4-R" aria-label="Toggle input R to output 4" onclick="setRouting(4, 'R', true)"></button>
+        </div>
+      </div>
+      <section class="routing-quick-row" id="routing-quick-setup" aria-label="Quick routing presets">
+        <button class="routing-preset" onclick="applyRoutingPreset('stereo', this)"><span class="preset-icon">↔</span><span><b>STEREO</b><small>L → O1, R → O2</small></span></button>
+        <button class="routing-preset active" onclick="applyRoutingPreset('dual', this)"><span class="preset-icon">◫</span><span><b>DUAL MONO</b><small>L → O1 &amp; O3, R → O2 &amp; O4</small></span></button>
+        <button class="routing-preset" onclick="applyRoutingPreset('sum', this)"><span class="preset-icon">Σ</span><span><b>SUM (L+R)</b><small>Gabungkan ke semua output</small></span></button>
+        <button class="routing-preset reset-routing" onclick="applyRoutingPreset('reset', this)"><span class="preset-icon">↺</span><span><b>RESET</b><small>Kembalikan awal</small></span></button>
+      </section>
+      <div class="routing-diagram" aria-label="Diagram alur routing">
+        <div class="diagram-inputs"><span class="diagram-source source-l">L</span><span class="diagram-source source-r">R</span></div>
+        <svg class="routing-flow-svg" viewBox="0 0 600 180" preserveAspectRatio="none" aria-hidden="true">
+          <path id="route-flow-1-L" class="flow-line flow-l" d=""/>
+          <path id="route-flow-2-L" class="flow-line flow-l" d=""/>
+          <path id="route-flow-3-L" class="flow-line flow-l" d=""/>
+          <path id="route-flow-4-L" class="flow-line flow-l" d=""/>
+          <path id="route-flow-1-R" class="flow-line flow-r" d=""/>
+          <path id="route-flow-2-R" class="flow-line flow-r" d=""/>
+          <path id="route-flow-3-R" class="flow-line flow-r" d=""/>
+          <path id="route-flow-4-R" class="flow-line flow-r" d=""/>
+        </svg>
+        <div class="diagram-outputs">
+          <span class="diagram-output out1">OUT 1</span><span class="diagram-output out2">OUT 2</span><span class="diagram-output out3">OUT 3</span><span class="diagram-output out4">OUT 4</span>
+        </div>
+      </div>
+      <p class="routing-hint">Klik kotak matrix untuk mengubah jalur sinyal. Perubahan dikirim ke ESP32 melalui BLE.</p>
+    </main>
+
+    <aside class="routing-side-panel routing-right-panel">
+      <section class="routing-panel">
+        <h3>▥ OUTPUT STATUS</h3>
+        <div class="routing-status-row"><span class="status-output out1">OUT 1</span><b id="routing-status-1">L</b><span class="routing-status-track"><i id="routing-status-bar-1"></i></span></div>
+        <div class="routing-status-row"><span class="status-output out2">OUT 2</span><b id="routing-status-2">R</b><span class="routing-status-track"><i id="routing-status-bar-2"></i></span></div>
+        <div class="routing-status-row"><span class="status-output out3">OUT 3</span><b id="routing-status-3">L</b><span class="routing-status-track"><i id="routing-status-bar-3"></i></span></div>
+        <div class="routing-status-row"><span class="status-output out4">OUT 4</span><b id="routing-status-4">R</b><span class="routing-status-track"><i id="routing-status-bar-4"></i></span></div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<!-- ================= HALAMAN: NOTES ================= -->
+<div id="page-notes" class="page">
+    <div class="sub-page-header">
+        <button class="back-btn" onclick="showPage('page-front')">⬅ DASHBOARD</button>
+        <div class="sub-page-title">📝 NOTES</div>
+        <button class="guide-header-btn" onclick="showPage('page-guide')">?</button>
+    </div>
+    <div class="sub-page-content">
+        <div class="notes-tabs" role="tablist" aria-label="Kategori catatan">
+            <button class="notes-tab active" data-note="midhigh" onclick="switchNoteTab('midhigh')">MID-HIGH</button>
+            <button class="notes-tab" data-note="low" onclick="switchNoteTab('low')">LOW</button>
+            <button class="notes-tab" data-note="sub" onclick="switchNoteTab('sub')">SUB</button>
+            <button class="notes-tab" data-note="general" onclick="switchNoteTab('general')">GENERAL</button>
+        </div>
+        <div class="notes-editor-card">
+            <div class="notes-editor-title" id="notes-editor-title">MID-HIGH NOTES</div>
+            <textarea id="notes-textarea" class="notes-textarea" placeholder="Tulis catatan tuning, frekuensi, gain, crossover, atau konfigurasi di sini..." oninput="updateCurrentNote(this.value)" aria-label="Isi catatan"></textarea>
+            <div class="notes-actions">
+                <button class="notes-action-btn primary" onclick="saveNotesToStorage()">💾 SIMPAN</button>
+                <button class="notes-action-btn" onclick="clearCurrentNote()">BERSIHKAN CATATAN</button>
+                <button class="notes-action-btn" onclick="exportNotes()">EKSPOR TXT</button>
+            </div>
+            <div class="notes-status" id="notes-status" aria-live="polite">Catatan disimpan otomatis di perangkat ini.</div>
+        </div>
+    </div>
+</div>
+
+<!-- ================= HALAMAN 4: PANDUAN ================= -->
+    <div id="page-guide" class="page">
+        <div class="setting-header">
+            <button class="back-btn" onclick="showPage('page-front')">⬅ KEMBALI</button>
+            <div class="title" style="font-size: 12px;">PANDUAN PENGGUNAAN</div>
+            <div style="width: 70px;"></div>
+        </div>
+        <div class="guide-content">
+            <h3>1. Mengganti Nama Perangkat</h3>
+            <p>Ketuk tulisan <b>DLMS CUSTOM</b> di pojok kiri atas halaman depan untuk mengganti nama sesuai selera Anda (akan tersimpan otomatis).</p>
+
+            <h3>2. Pengaturan Dasar</h3>
+            <p>Tekan tombol <span class="highlight">CONNECT BLE</span> di pojok kanan atas untuk menghubungkan HP ke ESP32-S3.</p>
+            
+            <h3>3. Menu Input (L/R)</h3>
+            <p>Gunakan tombol <b>INPUT L</b> atau <b>INPUT R</b> untuk mengatur volume awal (Gain), Mute, dan 1-Band PEQ. Di halaman ini juga terdapat <b>Spectrum Analyzer</b> dan fitur <b>RTA Mic</b>.</p>
+
+            <h3>4. Menu Output (1-4)</h3>
+            <p>Klik tombol <b>OUT 1</b> s/d <b>OUT 4</b> untuk masuk ke pengaturan:</p>
+            <ul>
+                <li><b>HPF & LPF</b>: Memotong nada rendah/tinggi. Gunakan tombol <code>&lt;</code> dan <code>&gt;</code> untuk presisi 1 Hz.</li>
+                <li><b>PEQ 3-Band</b>: Membentuk karakter suara (bass, mid, treble).</li>
+                <li><b>Gain, Delay, Limiter</b>: Volume, waktu tunda, dan pengaman speaker.</li>
+            </ul>
+
+            <h3>5. Fitur Gila: GLOBAL LINK</h3>
+            <p>Saat berada di menu Output, klik tombol <span class="highlight">🔗 LINK L/R</span>. Jika menyala hijau, <b>seluruh settingan</b> (HPF, LPF, PEQ, Gain, Delay, Limit) di Out 1 akan otomatis dicopy 100% ke Out 2. (Sama halnya jika Anda mengedit di Out 3, maka Out 4 akan ikut).</p>
+
+            <h3>6. Grafik Drag & Drop (Halaman Depan)</h3>
+            <p>Klik salah satu warna (O1-O4) di pojok grafik, lalu tarik 3 bulatan putih yang muncul ke atas/bawah atau kiri/kanan. Settingan di ESP32 langsung menyesuaikan!</p>
+
+            <h3>7. Mode RTA vs OSC</h3>
+            <p>Klik tulisan <b>MODE: RTA</b> di atas grafik untuk beralih antara mode grafik batang frekuensi (RTA) dan grafik gelombang suara (OSC).</p>
+
+            <h3>8. Menyimpan Preset</h3>
+            <p>Tekan tombol <b>SAVE</b> di atas, lalu tekan <b>P1</b>, <b>P2</b>, atau <b>P3</b>. Settingan Anda akan tersimpan di HP dan tidak hilang saat di-refresh.</p>
+
+            <h3>9. Fitur RTA Mic (BARU!)</h3>
+            <p>Masuk ke menu <b>INPUT L/R</b>, klik tombol <b>🎤 MULAI RTA MIC</b>. Aplikasi akan menggunakan mikrofon HP Anda untuk menampilkan analisis frekuensi suara di sekitar Anda secara real-time. Sangat berguna untuk tuning speaker!</p>
+        </div>
+    </div>
+
+    <script src="script.js?v=20261201"></script>
+    <script src="music.js?v=20261201"></script>
+
+    
+
+    
+</body>
+</html>
