@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-23
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-24
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -126,7 +126,7 @@ float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=
 
 bool deviceConnected = false;
 volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang dikirim ke aplikasi
-// ---- Tombol fisik & preset di ESP32 (FINAL-23) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-24) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -711,7 +711,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-23;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-24;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1148,7 +1148,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-23)
+// TOMBOL FISIK + LED (FINAL-24)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_COUNT };
@@ -1226,10 +1226,10 @@ void buttonTask(void *parameter) {
         if (mu[i] || g_hwMute) { sigEnv[i] = 0; duty = 0; }
         else if ((int32_t)(g_clipUntil[i] - now) > 0) { sigEnv[i] = 1.0f; duty = 255; }
         else {
-          float t = (lv[i] - 30) / 60.0f;                   // -30 dBFS (redup) .. -6 dBFS (terang penuh)
+          float t = (lv[i] - 12) / 42.0f;                   // lv = dBFS+60: -48 dBFS (mulai redup) .. -6 dBFS (terang penuh)
           t = t < 0 ? 0 : (t > 1 ? 1 : t);
           if (t > sigEnv[i]) sigEnv[i] = t; else sigEnv[i] = sigEnv[i] * 0.96f + t * 0.04f;   // naik langsung, turun halus (~0,12 dtk)
-          duty = (uint32_t)(sigEnv[i] * sigEnv[i] * 255.0f);  // kuadrat: lebih enak di mata
+          duty = (sigEnv[i] > 0.01f) ? (uint32_t)(255.0f * powf(sigEnv[i], 0.6f)) : 0;  // akar-an: suara kecil tetap terlihat
         }
         ledcWrite(SIG_LED_PIN[i], duty);
       }
@@ -1320,8 +1320,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-23 siap.");
-  Serial.println("🔧 BUILD: FINAL-23 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-24 siap.");
+  Serial.println("🔧 BUILD: FINAL-24 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
