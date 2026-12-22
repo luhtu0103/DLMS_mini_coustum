@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-25
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-26
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -127,7 +127,7 @@ float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=
 
 bool deviceConnected = false;
 volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang dikirim ke aplikasi
-// ---- Tombol fisik & preset di ESP32 (FINAL-25) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-26) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -139,6 +139,7 @@ volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang d
 #define EV_PSAVED  0x100  // preset tersimpan ke slot
 #define EV_PMAP    0x200  // kirim peta slot preset terisi
 volatile int g_presetMap = 0;
+volatile int g_peekReq = 0;   // slot preset yang diminta aplikasi untuk dibaca (tanpa dipanggil)
 volatile uint32_t g_ev = 0;
 #define EVSET(x) __atomic_fetch_or(&g_ev, (uint32_t)(x), __ATOMIC_SEQ_CST)
 volatile bool g_hwMute = false;            // mute semua OUT dari tombol POWER (tidak disimpan ke NVS)
@@ -662,6 +663,42 @@ int presetLoadSlot(int n) {
   return 1;
 }
 
+// Kirim isi slot preset n ke aplikasi TANPA menerapkannya (untuk halaman bandingkan).
+// Paket per OUT: PV:n:o:hon,hf,hs,lon,lf,ls,gain,mute;f,g,q,t;(x7)
+void presetPeekSend(int n) {
+  if (n < 1 || n > 4 || g_levelChar == nullptr || !deviceConnected) return;
+  static PresetBlob b;
+  memset(&b, 0, sizeof(b));
+  size_t got = 0, have = 0;
+  {
+    NvsLock nvsLock;
+    if (preStore.begin("dlms_pre", true)) {
+      char key[4]; snprintf(key, sizeof(key), "p%d", n);
+      have = preStore.getBytesLength(key);
+      got = (have == sizeof(b) || have == PRESET_LEGACY_SIZE) ? preStore.getBytes(key, &b, have) : 0;
+      preStore.end();
+    }
+  }
+  char pk[250];
+  if (got == 0 || got != have || b.magic != PRESET_MAGIC) {
+    snprintf(pk, sizeof(pk), "STATUS:PV_EMPTY%d", n);
+    g_levelChar->setValue(pk); g_levelChar->notify(); vTaskDelay(pdMS_TO_TICKS(20));
+    return;
+  }
+  for (int i = 0; i < 4; i++) {
+    const PresetOut &p = b.o[i];
+    int len = snprintf(pk, sizeof(pk), "PV:%d:%d:%d,%.0f,%d,%d,%.0f,%d,%.1f,%d",
+                       n, i + 1, (p.flags & 8) ? 1 : 0, p.hpf_f, (int)p.hpf_slope,
+                       (p.flags & 16) ? 1 : 0, p.lpf_f, (int)p.lpf_slope, p.gain, (p.flags & 1) ? 1 : 0);
+    for (int j = 0; j < PEQ_N && len > 0 && len < (int)sizeof(pk) - 32; j++) {
+      len += snprintf(pk + len, sizeof(pk) - len, ";%.0f,%.1f,%.1f,%d", p.peqf[j], p.peqg[j], p.peqq[j], (int)((b.ptypes[i] >> (2 * j)) & 3));
+    }
+    g_levelChar->setValue(pk); g_levelChar->notify(); vTaskDelay(pdMS_TO_TICKS(25));
+  }
+  snprintf(pk, sizeof(pk), "STATUS:PV_DONE%d", n);
+  g_levelChar->setValue(pk); g_levelChar->notify(); vTaskDelay(pdMS_TO_TICKS(20));
+}
+
 // Emit compact state packets so each notification fits the default BLE MTU.
 void notifyStatePacket(const char *group, const char *key, float value) {
   if (g_levelChar == nullptr || !deviceConnected) return;
@@ -742,7 +779,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-25;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-26;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -773,6 +810,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       setActivePreset(n);
     }
     else if (cmd == "PRESET_INFO") { g_presetMap = presetMap(); EVSET(EV_PMAP); }
+    else if (cmd == "PRESET_PEEK") { int n = (int)val; if (n < 1 || n > 4) return; __atomic_store_n(&g_peekReq, n, __ATOMIC_SEQ_CST); }
     else if (cmd == "SPEC_OUT") { int n = (int)val; g_specOut = (n >= 1 && n <= 4) ? (uint8_t)n : 0; }
     else if (cmd == "HW_MUTE") { g_hwMute = (val > 0); EVSET(EV_HM); }
     else if (cmd == "MASTER") { if (val < -60 || val > 0) return; master_volume = val; master_linear_cached = powf(10.0f, val / 20.0f); }
@@ -871,7 +909,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     // Simpan otomatis ke NVS (ditunda) untuk semua perubahan pengaturan.
     if (cmd != "SIG_GEN" && cmd != "SIG_FREQ" && cmd != "TONE_LEVEL" && cmd != "INFO" &&
         cmd != "SAVE_TO_NVS" && cmd != "LOAD_FROM_NVS" && cmd != "GET_STATE" &&
-        cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "PRESET_INFO" && cmd != "HW_MUTE" && cmd != "SPEC_OUT") {
+        cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "PRESET_INFO" && cmd != "PRESET_PEEK" && cmd != "HW_MUTE" && cmd != "SPEC_OUT") {
       g_lastChangeMs = millis(); g_settingsDirty = true;
     }
   }
@@ -1118,6 +1156,10 @@ void bleTxTask(void *parameter) {
         (void)pk;
       }
     }
+    {
+      int pkReq = __atomic_exchange_n(&g_peekReq, 0, __ATOMIC_SEQ_CST);
+      if (pkReq && deviceConnected && g_levelChar) presetPeekSend(pkReq);
+    }
     if (g_stateRequested) {
       g_stateRequested = false;
       if (deviceConnected && g_levelChar) {
@@ -1185,7 +1227,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-25)
+// TOMBOL FISIK + LED (FINAL-26)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_COUNT };
@@ -1357,8 +1399,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-25 siap.");
-  Serial.println("🔧 BUILD: FINAL-25 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-26 siap.");
+  Serial.println("🔧 BUILD: FINAL-26 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
