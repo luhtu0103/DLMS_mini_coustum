@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-26
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-27
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -127,7 +127,7 @@ float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=
 
 bool deviceConnected = false;
 volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang dikirim ke aplikasi
-// ---- Tombol fisik & preset di ESP32 (FINAL-26) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-27) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -147,6 +147,18 @@ volatile int g_activePreset = 0;           // 0 = belum ada, 1..4
 volatile bool g_stateRequested = false;    // permintaan GET_STATE (dilayani di bleTxTask)
 volatile bool g_settingsDirty = false;     // ada perubahan yang belum disimpan ke NVS
 volatile uint32_t g_lastChangeMs = 0;
+volatile float g_duckTarget = 1.0f;        // pengali senyap sementara (1 = normal, 0 = senyap); dipakai saat tulis flash / ganti preset
+volatile uint32_t g_duckDeadline = 0;      // batas aman: jika lupa dibuka, otomatis normal lagi
+volatile bool g_unsaved = false;           // ada perubahan yang belum disimpan (SIMPAN atau preset)
+#define EV_DT      0x400  // status "belum disimpan" berubah
+static inline void markSaved() { if (g_unsaved) { g_unsaved = false; EVSET(EV_DT); } }
+static inline void markUnsaved() { if (!g_unsaved) { g_unsaved = true; EVSET(EV_DT); } }
+// Senyapkan keluaran dengan fade halus, lalu kembalikan saat objek ini selesai.
+// Dipakai di sekitar penulisan flash dan penerapan preset supaya tidak terdengar "klepet".
+struct DuckGuard {
+  DuckGuard() { g_duckDeadline = millis() + 700; g_duckTarget = 0.0f; vTaskDelay(pdMS_TO_TICKS(40)); }
+  ~DuckGuard() { g_duckTarget = 1.0f; }
+};
 BLECharacteristic *g_levelChar = nullptr;
 float *fft_buffer = NULL;
 float *window = NULL;
@@ -386,6 +398,7 @@ static float safeNvsFloat(float value, float fallback, float minValue, float max
 
 bool saveToNVS() {
   NvsLock nvsLock;
+  DuckGuard duck;
   if (!preferences.begin("dlms_v11", false)) {
     Serial.println("❌ NVS open for write failed");
     return false;
@@ -440,6 +453,7 @@ bool saveToNVS() {
   preferences.end();
   if (preStore.begin("dlms_pre", false)) { if (preStore.getUChar("fresh", 0) != 0) preStore.putUChar("fresh", 0); preStore.end(); }
   Serial.println("💾 Full DSP state saved to NVS");
+  markSaved();
   return true;
 }
 
@@ -627,12 +641,14 @@ bool presetSaveSlot(int n) {
   NvsLock nvsLock;
   static PresetBlob b;
   presetCapture(b);
+  DuckGuard duck;
   if (!preStore.begin("dlms_pre", false)) return false;
   char key[4]; snprintf(key, sizeof(key), "p%d", n);
   size_t w = preStore.putBytes(key, &b, sizeof(b));
   preStore.end();
   if (w != sizeof(b)) return false;
   setActivePreset(n);
+  markSaved();
   return true;
 }
 
@@ -658,8 +674,12 @@ int presetLoadSlot(int n) {
   size_t got = (have == sizeof(b) || have == PRESET_LEGACY_SIZE) ? preStore.getBytes(key, &b, have) : 0;
   preStore.end();
   if (got == 0 || got != have || b.magic != PRESET_MAGIC) return 0;
-  presetApply(b);
-  setActivePreset(n);
+  {
+    DuckGuard duck;          // senyap sebentar: nilai berubah dan flash ditulis tanpa suara "klepet"
+    presetApply(b);
+    setActivePreset(n);
+  }
+  markSaved();               // preset aktif diingat ESP32, jadi bukan perubahan yang hilang
   return 1;
 }
 
@@ -732,7 +752,7 @@ void notifyCurrentState() {
   notifyStatePacket("IL","GF",inL.gain_db); notifyStatePacket("IL","PF",inL.peq_freq); notifyStatePacket("IL","PG",inL.peq_gain); notifyStatePacket("IL","MU",inL.is_mute);
   notifyStatePacket("IR","GF",inR.gain_db); notifyStatePacket("IR","PF",inR.peq_freq); notifyStatePacket("IR","PG",inR.peq_gain); notifyStatePacket("IR","MU",inR.is_mute);
   notifyStatePacket("SYS","MV",master_volume); notifyStatePacket("SYS","BY",global_bypass ? 1 : 0);
-  notifyStatePacket("SYS","HM",g_hwMute ? 1 : 0); notifyStatePacket("SYS","PS",g_activePreset);
+  notifyStatePacket("SYS","DT",g_unsaved ? 1 : 0); notifyStatePacket("SYS","HM",g_hwMute ? 1 : 0); notifyStatePacket("SYS","PS",g_activePreset);
   notifyStatePacket("SYS","IGO",ing.on); notifyStatePacket("SYS","IGT",ing.thresh);
   { float ia = ing.atk_c > 0.0f && ing.atk_c < 1.0f ? -1.0f/(logf(ing.atk_c)*48.0f) : 3.0f;
     float ir = ing.rel_c > 0.0f && ing.rel_c < 1.0f ? -1.0f/(logf(ing.rel_c)*48.0f) : 250.0f;
@@ -779,7 +799,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-26;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-27;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -910,7 +930,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     if (cmd != "SIG_GEN" && cmd != "SIG_FREQ" && cmd != "TONE_LEVEL" && cmd != "INFO" &&
         cmd != "SAVE_TO_NVS" && cmd != "LOAD_FROM_NVS" && cmd != "GET_STATE" &&
         cmd != "PRESET_SAVE" && cmd != "PRESET_LOAD" && cmd != "PRESET_ACTIVE" && cmd != "PRESET_INFO" && cmd != "PRESET_PEEK" && cmd != "HW_MUTE" && cmd != "SPEC_OUT") {
-      g_lastChangeMs = millis(); g_settingsDirty = true;
+      g_lastChangeMs = millis(); g_settingsDirty = true; markUnsaved();
     }
   }
 };
@@ -1039,6 +1059,11 @@ void audioProcessingTask(void *parameter) {
     static float s_muteGain = 1.0f;   // fade mute-semua supaya tidak "krek"
     { float tgt = g_hwMute ? 0.0f : 1.0f; s_muteGain += (tgt - s_muteGain) * 0.2f; if (fabsf(tgt - s_muteGain) < 0.001f) s_muteGain = tgt; }
     float master_linear = master_linear_cached * s_muteGain;
+    // Senyap sementara (tulis flash / ganti preset): ramp halus per sampel, turun cepat, naik pelan.
+    static float s_duck = 1.0f;
+    if (g_duckTarget < 1.0f && (int32_t)(millis() - g_duckDeadline) > 0) g_duckTarget = 1.0f;
+    float duckEnd = s_duck + constrain(g_duckTarget - s_duck, -0.5f, 0.34f);
+    const float duckStart = s_duck, duckInv = 1.0f / (float)samples;
     
     int64_t sumL = 0, sumR = 0;
     for (int i = 0; i < samples; i += 2) {
@@ -1085,10 +1110,11 @@ void audioProcessingTask(void *parameter) {
       float sampR = inR.is_mute ? 0 : peqStage(rawR * inR.gain_linear, &inR.peq, inR.peq_gain);
       processInputGate(sampL, sampR);
       
-      float o1 = processOutputChannel(&out1, sampL, sampR, master_linear, 0);
-      float o2 = processOutputChannel(&out2, sampL, sampR, master_linear, 1);
-      float o3 = processOutputChannel(&out3, sampL, sampR, master_linear, 2);
-      float o4 = processOutputChannel(&out4, sampL, sampR, master_linear, 3);
+      const float ml = master_linear * (duckStart + (duckEnd - duckStart) * ((float)i * duckInv));
+      float o1 = processOutputChannel(&out1, sampL, sampR, ml, 0);
+      float o2 = processOutputChannel(&out2, sampL, sampR, ml, 1);
+      float o3 = processOutputChannel(&out3, sampL, sampR, ml, 2);
+      float o4 = processOutputChannel(&out4, sampL, sampR, ml, 3);
       
       if (deviceConnected) {
         outFftBuf[0][outFftCount] = o1; outFftBuf[1][outFftCount] = o2;
@@ -1109,6 +1135,7 @@ void audioProcessingTask(void *parameter) {
         if (a0 > pk[0]) pk[0] = a0; if (a1 > pk[1]) pk[1] = a1; if (a2 > pk[2]) pk[2] = a2; if (a3 > pk[3]) pk[3] = a3; }
     }
     
+    s_duck = duckEnd;
     g_levelOut1 = (sqrt((float)sumO1/(samples/2))/32768.0f > 0.001) ? constrain((int)(20*log10(sqrt((float)sumO1/(samples/2))/32768.0f)+60), 0, 100) : 0;
     g_levelOut2 = (sqrt((float)sumO2/(samples/2))/32768.0f > 0.001) ? constrain((int)(20*log10(sqrt((float)sumO2/(samples/2))/32768.0f)+60), 0, 100) : 0;
     g_levelOut3 = (sqrt((float)sumO3/(samples/2))/32768.0f > 0.001) ? constrain((int)(20*log10(sqrt((float)sumO3/(samples/2))/32768.0f)+60), 0, 100) : 0;
@@ -1152,6 +1179,7 @@ void bleTxTask(void *parameter) {
           if (ev & EV_BY) notifyStatePacket("SYS", "BY", global_bypass ? 1 : 0);
           if (ev & EV_HM) notifyStatePacket("SYS", "HM", g_hwMute ? 1 : 0);
           if (ev & EV_PS) notifyStatePacket("SYS", "PS", g_activePreset);
+          if (ev & EV_DT) notifyStatePacket("SYS", "DT", g_unsaved ? 1 : 0);
         }
         (void)pk;
       }
@@ -1227,7 +1255,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-26)
+// TOMBOL FISIK + LED (FINAL-27)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_COUNT };
@@ -1245,6 +1273,7 @@ static void hwStepMaster(float d) {
   if (v == master_volume) return;
   master_volume = v;
   master_linear_cached = powf(10.0f, v / 20.0f);
+  markUnsaved();
   EVSET(EV_MV);
 }
 
@@ -1399,8 +1428,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-26 siap.");
-  Serial.println("🔧 BUILD: FINAL-26 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-27 siap.");
+  Serial.println("🔧 BUILD: FINAL-27 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
