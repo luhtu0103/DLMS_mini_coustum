@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-27
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-28
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -127,7 +127,7 @@ float pink_b0=0, pink_b1=0, pink_b2=0, pink_b3=0, pink_b4=0, pink_b5=0, pink_b6=
 
 bool deviceConnected = false;
 volatile uint8_t g_specOut = 0;   // spektrum halus: 0 = mati, 1..4 = OUT yang dikirim ke aplikasi
-// ---- Tombol fisik & preset di ESP32 (FINAL-27) ----
+// ---- Tombol fisik & preset di ESP32 (FINAL-28) ----
 #define EV_STATE   0x01   // kirim ulang seluruh state ke aplikasi
 #define EV_MV      0x02   // master volume berubah
 #define EV_HM      0x04   // status mute-semua (tombol POWER) berubah
@@ -362,10 +362,15 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
     for (int j = 0; j < PEQ_N; ++j) o = peqStageC(o, &out->peq[j], out->sn_peq[j], out->peq_type[j] == 3 ? 1.0f : out->peq_gain[j]);
     o = processGate(o, out);
     o = processCompressor(o, out);
-    if (out->limiter_on) { 
-      float lim = out->limiter_linear; 
-      if (o > lim) o = lim; if (o < -lim) o = -lim; 
-    }
+    // Limiter puncak: puncak yang melewati ambang ditahan tepat di ambang (serangan seketika),
+    // lalu penguatan kembali pelan (~50 ms). Tidak lagi memotong gelombang (penyebab krepet saat keras).
+    static float limGr[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    if (out->limiter_on) {
+      const float lim = out->limiter_linear, a = fabsf(o);
+      const float need = (a > lim) ? lim / a : 1.0f;
+      if (need < limGr[ch_idx]) limGr[ch_idx] = need; else limGr[ch_idx] += (1.0f - limGr[ch_idx]) * 0.0004f;
+      o *= limGr[ch_idx];
+    } else limGr[ch_idx] = 1.0f;
   }
   
   // Delay maks 50 ms. Buffer selalu terisi supaya tidak ada suara lama saat delay dinaikkan.
@@ -384,7 +389,7 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
   if (out->phase_180) o = -o;
   o *= master_linear; 
   if (out->is_mute) o = 0; 
-  return constrain(o, -1.0f, 1.0f);
+  return constrain(o, -4.0f, 4.0f);   // lewat 1,0 dibulatkan halus oleh softClip di tahap keluaran (bukan dipotong rata)
 }
 
 // ==========================================
@@ -799,7 +804,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-27;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-28;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1255,7 +1260,7 @@ void bleTxTask(void *parameter) {
 }
 
 // ==========================================
-// TOMBOL FISIK + LED (FINAL-27)
+// TOMBOL FISIK + LED (FINAL-28)
 // Semua tombol: satu kaki ke GPIO, kaki lain ke GND (pakai pull-up internal).
 // ==========================================
 enum { B_P1, B_P2, B_P3, B_P4, B_VUP, B_VDN, B_MUTE, B_COUNT };
@@ -1428,8 +1433,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-27 siap.");
-  Serial.println("🔧 BUILD: FINAL-27 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-28 siap.");
+  Serial.println("🔧 BUILD: FINAL-28 (tombol fisik, anti-klepet)");
 }
 
 void loop() {
