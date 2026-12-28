@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-33
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-34
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -13,6 +13,7 @@
 #include "esp_timer.h"
 #include <math.h>
 #include "esp_dsp.h"
+#include "esp_heap_caps.h"
 #include <Preferences.h>
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -40,7 +41,7 @@ i2s_chan_handle_t tx1_handle = NULL;
 #define FFT_SIZE 1024
 #define MAX_DELAY_SAMPLES 4801   // 100 ms @ 48 kHz (+1 untuk posisi tulis)
 #define BLOCK_FRAMES 240         // blok olah 5 ms (dulu 10,7 ms)
-#define DMA_DESC_NUM 4           // antrean DMA (dulu 6); naikkan lagi kalau suara putus-putus
+#define DMA_DESC_NUM 6           // antrean DMA; 4 terlalu kecil (suara bisa kretek)
 #define LIM_LOOK 48              // limiter melihat ~1 ms ke depan
 
 typedef struct {
@@ -185,6 +186,9 @@ volatile int osc_buffer_out2[50] = {0};
 volatile int osc_buffer_out3[50] = {0};
 volatile int osc_buffer_out4[50] = {0};
 int fft_sample_count = 0;
+// Spektrum dihitung oleh analysisTask (core 0). Tugas audio hanya mengisi buffer lalu memberi tanda.
+static volatile bool g_anBusy = false;
+static TaskHandle_t g_anTask = NULL;
 // --- Diagnostik I2S input (dicetak tiap detik di loop) ---
 // Split-slot diagnostics: peak magnitude of signed upper/lower 16-bit halves, even/odd I2S slots.
 
@@ -376,6 +380,13 @@ static inline float limiterStep(Limiter &m, float in, bool on, float lim) {
   if (!m.ready) { m.ready = true; m.rel = 1.0f; for (int i = 0; i < LIM_LOOK; ++i) m.avg[i] = LIM_ONE; m.sum = LIM_ONE * LIM_LOOK; }
   const float a = fabsf(in);
   const float need = (on && a > lim) ? lim / a : 1.0f;
+  // Jalur cepat: tidak ada yang perlu dibatasi -> cukup tunda sinyalnya.
+  if (need >= 1.0f && m.rel >= 1.0f && m.sum == LIM_ONE * LIM_LOOK) {
+    m.count = 0; m.n++;
+    m.x[m.pos] = in;
+    if (++m.pos >= LIM_LOOK) m.pos = 0;
+    return m.x[m.pos];
+  }
   while (m.count && m.dqv[(m.head + m.count - 1) % LIM_LOOK] >= need) m.count--;
   if (m.count && m.n - m.dqn[m.head] >= LIM_LOOK) { m.head = (m.head + 1) % LIM_LOOK; m.count--; }
   { const int t = (m.head + m.count) % LIM_LOOK; m.dqv[t] = need; m.dqn[t] = m.n; m.count++; }
@@ -383,11 +394,13 @@ static inline float limiterStep(Limiter &m, float in, bool on, float lim) {
   const float low = m.dqv[m.head];                     // gain terkecil dalam jendela
   m.rel += (1.0f - m.rel) * 0.0004f;                   // lepas pelan (~50 ms)
   if (low < m.rel) m.rel = low;
+  if (m.rel > 0.999f && low >= 1.0f) m.rel = 1.0f;
   const int32_t q = (int32_t)(m.rel * (float)LIM_ONE);
   m.sum += q - m.avg[m.pos]; m.avg[m.pos] = q;         // rata-rata = serangan halus
   m.x[m.pos] = in;
   m.pos = (m.pos + 1) % LIM_LOOK;
-  return m.x[m.pos] * ((float)m.sum / ((float)LIM_ONE * LIM_LOOK));
+  static const float kInv = 1.0f / ((float)LIM_ONE * LIM_LOOK);   // kali, bukan bagi (bagi float lambat di ESP32-S3)
+  return m.x[m.pos] * ((float)m.sum * kInv);
 }
 
 float processOutputChannel(OutputChannel *out, float sigL, float sigR, float master_linear, int ch_idx) {
@@ -858,7 +871,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-33;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-34;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1005,16 +1018,15 @@ void processFFT() {
   for (int b = 0; b < 7; b++) {
     float sum = 0; int count = 0;
     for (int i = band_bins[b]; i <= band_bins[b+1] && i < FFT_SIZE/2; i++) {
-      sum += sqrt(fft_input[i*2]*fft_input[i*2] + fft_input[i*2+1]*fft_input[i*2+1]); count++;
+      sum += sqrtf(fft_input[i*2]*fft_input[i*2] + fft_input[i*2+1]*fft_input[i*2+1]); count++;
     }
-    float mag = count > 0 ? (sum / count) / (FFT_SIZE / 256.0f) : 0;   // normalisasi supaya level sama dgn FFT 256
-    spectrum[b] = (mag > 0.001) ? constrain((int)(20 * log10(mag) + 50), 0, 100) : 0;
+    float mag = count > 0 ? (sum / count) / (FFT_SIZE / 256.0f) : 0.0f;   // normalisasi supaya level sama dgn FFT 256
+    spectrum[b] = (mag > 0.001f) ? constrain((int)(20.0f * log10f(mag) + 50.0f), 0, 100) : 0;
   }
 }
 
 // ---- Spektrum 4 output: 7 pita (60,150,400,1k,2.4k,6k,15k Hz), skala 0-100 = -60..+10 dBFS ----
 static float outFftBuf[4][FFT_SIZE];
-static int outFftCount = 0;
 volatile int spectrumOut[4][7] = {{0}};
 static const int OUT_BAND_EDGE_HZ[8] = {20, 95, 245, 632, 1549, 3795, 9487, 20000};
 
@@ -1086,6 +1098,16 @@ static inline int32_t toPcm32(float x) {           // resolusi 24-bit penuh ke D
   int32_t v = (int32_t)(softClip(x) * 8388607.0f);
   if (v > 8388607) v = 8388607; if (v < -8388608) v = -8388608;
   return (int32_t)((uint32_t)v << 8);
+}
+
+// Hitungan FFT berat: dijalankan di core 0 dengan prioritas rendah supaya tidak mengganggu audio.
+void analysisTask(void *parameter) {
+  while (true) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    processFFT();
+    processOutputSpectra();
+    __atomic_store_n(&g_anBusy, false, __ATOMIC_RELEASE);
+  }
 }
 
 void audioProcessingTask(void *parameter) {
@@ -1161,11 +1183,6 @@ void audioProcessingTask(void *parameter) {
       
       if (gen_type != 0) { const float toneScale = gen_level_linear; rawL *= toneScale; rawR *= toneScale; }
 
-      if (fft_sample_count < FFT_SIZE) {
-        fft_buffer[fft_sample_count] = (rawL + rawR) * 0.5f;
-        if (++fft_sample_count == FFT_SIZE) { processFFT(); fft_sample_count = 0; }
-      }
-      
       float sampL = inL.is_mute ? 0 : peqStage(rawL * inL.gain_linear, &inL.peq, inL.peq_gain);
       float sampR = inR.is_mute ? 0 : peqStage(rawR * inR.gain_linear, &inR.peq, inR.peq_gain);
       processInputGate(sampL, sampR);
@@ -1176,11 +1193,17 @@ void audioProcessingTask(void *parameter) {
       float o3 = processOutputChannel(&out3, sampL, sampR, ml, 2);
       float o4 = processOutputChannel(&out4, sampL, sampR, ml, 3);
       
-      if (deviceConnected) {
-        outFftBuf[0][outFftCount] = o1; outFftBuf[1][outFftCount] = o2;
-        outFftBuf[2][outFftCount] = o3; outFftBuf[3][outFftCount] = o4;
-        if (++outFftCount >= FFT_SIZE) { processOutputSpectra(); outFftCount = 0; }
-      } else outFftCount = 0;
+      // Kumpulkan sampel untuk spektrum (hanya saat aplikasi tersambung dan analisis sebelumnya selesai).
+      if (deviceConnected && !__atomic_load_n(&g_anBusy, __ATOMIC_ACQUIRE)) {
+        const int n = fft_sample_count;
+        fft_buffer[n] = (rawL + rawR) * 0.5f;
+        outFftBuf[0][n] = o1; outFftBuf[1][n] = o2; outFftBuf[2][n] = o3; outFftBuf[3][n] = o4;
+        if (++fft_sample_count >= FFT_SIZE) {
+          fft_sample_count = 0;
+          __atomic_store_n(&g_anBusy, true, __ATOMIC_RELEASE);
+          xTaskNotifyGive(g_anTask);
+        }
+      }
 
       tx0_buf[i] = toPcm16(o1);
       tx0_buf[i+1] = toPcm16(o2);
@@ -1419,9 +1442,9 @@ void setup() {
   Serial.begin(115200);
   g_nvsMux = xSemaphoreCreateRecursiveMutex();
   preStoreInit();
-  fft_buffer = (float*)malloc(sizeof(float)*FFT_SIZE);
-  fft_input = (float*)malloc(sizeof(float)*FFT_SIZE*2);
-  window = (float*)malloc(sizeof(float)*FFT_SIZE);
+  fft_buffer = (float*)heap_caps_malloc(sizeof(float)*FFT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  fft_input = (float*)heap_caps_malloc(sizeof(float)*FFT_SIZE*2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  window = (float*)heap_caps_malloc(sizeof(float)*FFT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   dsps_wind_hann_f32(window, FFT_SIZE);
   dsps_fft2r_init_fc32(NULL, FFT_SIZE);
   
@@ -1502,10 +1525,11 @@ void setup() {
   }
 
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
+  xTaskCreatePinnedToCore(analysisTask, "Analysis", 6144, NULL, 1, &g_anTask, 0);   // harus dibuat sebelum tugas audio
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-33 siap.");
-  Serial.println("🔧 BUILD: FINAL-33 (beban CPU asli, delay 100 ms)");
+  Serial.println("🚀 Firmware FINAL-34 siap.");
+  Serial.println("🔧 BUILD: FINAL-34 (spektrum dipindah ke core 0)");
 }
 
 void loop() {
