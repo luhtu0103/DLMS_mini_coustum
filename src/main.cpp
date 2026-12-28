@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-28
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-33
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -38,12 +38,24 @@ i2s_chan_handle_t tx1_handle = NULL;
 
 #define SAMPLE_RATE 48000.0f
 #define FFT_SIZE 1024
-#define MAX_DELAY_SAMPLES 2400   // 50 ms @ 48 kHz
+#define MAX_DELAY_SAMPLES 4801   // 100 ms @ 48 kHz (+1 untuk posisi tulis)
+#define BLOCK_FRAMES 240         // blok olah 5 ms (dulu 10,7 ms)
+#define DMA_DESC_NUM 4           // antrean DMA (dulu 6); naikkan lagi kalau suara putus-putus
+#define LIM_LOOK 48              // limiter melihat ~1 ms ke depan
 
 typedef struct {
   float b0, b1, b2, a1, a2;
   float x1, x2, y1, y2;
 } biquad_t;
+
+#define FIRST_BOOT_MASTER_DB -40.0f   // master volume awal kalau belum ada setelan tersimpan
+// Crossover: 12 = 1 tahap, 24 = 2 tahap (LR4), 36 = 3 tahap (LR6), 48 = 4 tahap (LR8)
+#define XO_MAX 4
+typedef struct {
+  float c[XO_MAX][5]; int n;        // koefisien (ditulis saat setelan berubah)
+  float sn[XO_MAX][5]; int sn_n;    // salinan per blok
+  float st[XO_MAX][4];              // state (x1,x2,y1,y2) tiap tahap
+} Xover;
 
 #define PEQ_N 7   // jumlah band PEQ per output
 
@@ -56,9 +68,8 @@ typedef struct {
   int routing; bool limiter_on; float limiter_thresh; float limiter_linear;
   bool comp_on; float comp_thresh; float comp_ratio;
   float comp_attack_coeff; float comp_release_coeff; float comp_envelope;
-  biquad_t hpf; biquad_t lpf; biquad_t peq[PEQ_N];
-  float sn_hpf[5], sn_lpf[5], sn_peq[PEQ_N][5];   // salinan koefisien per blok (tanpa lock per sampel)
-  float hst2[4]; float lst2[4];   // state tahap ke-2 filter 24 dB (x1,x2,y1,y2)
+  Xover hp; Xover lp; biquad_t peq[PEQ_N];
+  float sn_peq[PEQ_N][5];   // salinan koefisien per blok (tanpa lock per sampel)
   float comp_level;               // detektor level kompresor
   bool gate_on; float gate_thresh; float gate_atk_coeff, gate_rel_coeff;   // noise gate
   float gate_level, gate_gain, gate_thr_lin, gate_thr_cached; bool gate_open;
@@ -165,6 +176,7 @@ float *window = NULL;
 float *fft_input = NULL;
 volatile int spectrum[7] = {0,0,0,0,0,0,0};
 volatile int g_levelL = 0, g_levelR = 0;
+volatile int g_cpuAvg = 0, g_cpuPeak = 0;   // beban tugas audio (% dari waktu satu blok), diperbarui tiap ~0,5 detik
 volatile int g_levelOut1 = 0, g_levelOut2 = 0, g_levelOut3 = 0, g_levelOut4 = 0;
 volatile uint32_t g_clipUntil[4] = {0, 0, 0, 0};   // LED sinyal: OUT dianggap 'hampir clip' sampai waktu ini (ms)
 volatile int osc_buffer[50] = {0};
@@ -183,18 +195,6 @@ void publishBiquadCoefficients(biquad_t *dst, const biquad_t *src) {
   portENTER_CRITICAL(&dspCoeffMux);
   dst->b0=src->b0; dst->b1=src->b1; dst->b2=src->b2; dst->a1=src->a1; dst->a2=src->a2;
   portEXIT_CRITICAL(&dspCoeffMux);
-}
-void calcBiquadHighpass(biquad_t *f, float freq, float Q) {
-  if(freq<20.0f)freq=20.0f;
-  const float w0=2.0f*(float)M_PI*freq/SAMPLE_RATE, alpha=sinf(w0)/(2.0f*Q), cw=cosf(w0), a0=1.0f+alpha;
-  biquad_t n={}; n.b0=((1.0f+cw)/2.0f)/a0; n.b1=-(1.0f+cw)/a0; n.b2=((1.0f+cw)/2.0f)/a0; n.a1=(-2.0f*cw)/a0; n.a2=(1.0f-alpha)/a0;
-  publishBiquadCoefficients(f,&n);
-}
-void calcBiquadLowpass(biquad_t *f, float freq, float Q) {
-  if(freq<20.0f)freq=20.0f; if(freq>20000.0f)freq=20000.0f;
-  const float w0=2.0f*(float)M_PI*freq/SAMPLE_RATE, alpha=sinf(w0)/(2.0f*Q), cw=cosf(w0), a0=1.0f+alpha;
-  biquad_t n={}; n.b0=((1.0f-cw)/2.0f)/a0; n.b1=(1.0f-cw)/a0; n.b2=((1.0f-cw)/2.0f)/a0; n.a1=(-2.0f*cw)/a0; n.a2=(1.0f-alpha)/a0;
-  publishBiquadCoefficients(f,&n);
 }
 void calcBiquadPEQ(biquad_t *f, float freq, float gain_db, float Q) {
   if(freq<20.0f)freq=20.0f; if(freq>20000.0f)freq=20000.0f;
@@ -225,6 +225,31 @@ void calcBiquadPEQT(biquad_t *f, int type, float freq, float gain_db, float Q) {
   publishBiquadCoefficients(f,&n);
 }
 
+static int xoSlope(int s) { return (s == 12 || s == 36 || s == 48) ? s : 24; }
+static void calcXover(Xover *x, bool highpass, float freq, int slope) {
+  // Q tiap tahap (Linkwitz-Riley untuk 24/36/48; 12 dB tetap seperti versi lama)
+  static const float Q12[1] = {0.7071f}, Q24[2] = {0.7071f, 0.7071f}, Q36[3] = {0.5f, 1.0f, 1.0f},
+                     Q48[4] = {0.5412f, 1.3066f, 0.5412f, 1.3066f};
+  const float *q = slope == 12 ? Q12 : slope == 36 ? Q36 : slope == 48 ? Q48 : Q24;
+  const int n = xoSlope(slope) / 12;
+  if (freq < 20.0f) freq = 20.0f; if (freq > 20000.0f) freq = 20000.0f;
+  const float w0 = 2.0f * (float)M_PI * freq / SAMPLE_RATE, cw = cosf(w0), sw = sinf(w0);
+  float c[XO_MAX][5];
+  for (int i = 0; i < n; ++i) {
+    const float alpha = sw / (2.0f * q[i]), a0 = 1.0f + alpha;
+    const float b1 = highpass ? -(1.0f + cw) : (1.0f - cw);
+    c[i][0] = c[i][2] = fabsf(b1) * 0.5f / a0; c[i][1] = b1 / a0;
+    c[i][3] = (-2.0f * cw) / a0; c[i][4] = (1.0f - alpha) / a0;
+  }
+  portENTER_CRITICAL(&dspCoeffMux);
+  memcpy(x->c, c, n * sizeof(c[0])); x->n = n;
+  portEXIT_CRITICAL(&dspCoeffMux);
+}
+static void updateXover(OutputChannel *o) {
+  calcXover(&o->hp, true, o->hpf_freq, o->hpf_slope);
+  calcXover(&o->lp, false, o->lpf_freq, o->lpf_slope);
+}
+
 float processBiquad(float input, biquad_t *f) {
   float b0,b1,b2,a1,a2;
   portENTER_CRITICAL(&dspCoeffMux); b0=f->b0; b1=f->b1; b2=f->b2; a1=f->a1; a2=f->a2; portEXIT_CRITICAL(&dspCoeffMux);
@@ -245,8 +270,8 @@ float processBiquadSt(float input, biquad_t *f, float *st) {
 // Salin koefisien sekali per blok (satu critical section) -> proses per sampel tanpa lock.
 void snapshotCoeffs(OutputChannel *o) {
   portENTER_CRITICAL(&dspCoeffMux);
-  o->sn_hpf[0]=o->hpf.b0; o->sn_hpf[1]=o->hpf.b1; o->sn_hpf[2]=o->hpf.b2; o->sn_hpf[3]=o->hpf.a1; o->sn_hpf[4]=o->hpf.a2;
-  o->sn_lpf[0]=o->lpf.b0; o->sn_lpf[1]=o->lpf.b1; o->sn_lpf[2]=o->lpf.b2; o->sn_lpf[3]=o->lpf.a1; o->sn_lpf[4]=o->lpf.a2;
+  memcpy(o->hp.sn, o->hp.c, sizeof(o->hp.c)); o->hp.sn_n = o->hp.n;
+  memcpy(o->lp.sn, o->lp.c, sizeof(o->lp.c)); o->lp.sn_n = o->lp.n;
   for (int j = 0; j < PEQ_N; ++j) {
     const biquad_t *q = &o->peq[j];
     o->sn_peq[j][0]=q->b0; o->sn_peq[j][1]=q->b1; o->sn_peq[j][2]=q->b2; o->sn_peq[j][3]=q->a1; o->sn_peq[j][4]=q->a2;
@@ -262,6 +287,11 @@ static inline float bqStC(float x, const float *c, float *st) {
   float y = c[0]*x + c[1]*st[0] + c[2]*st[1] - c[3]*st[2] - c[4]*st[3];
   st[1] = st[0]; st[0] = x; st[3] = st[2]; st[2] = y;
   return y;
+}
+
+static inline float xoverRun(float x, Xover *f) {
+  for (int i = 0; i < f->sn_n; ++i) x = bqStC(x, f->sn[i], f->st[i]);
+  return x;
 }
 
 // Noise gate: di bawah ambang suara ditutup (dengan fade halus, tanpa klik); histeresis 3 dB.
@@ -330,6 +360,36 @@ static inline float peqStageC(float x, biquad_t *f, const float *c, float gain_d
   return bqC(x, c, f);
 }
 
+// Limiter dengan look-ahead: gain sudah turun SEBELUM puncak tiba, jadi tidak ada lompatan mendadak.
+// Keluaran selalu tertunda LIM_LOOK-1 sampel (limiter nyala atau mati) supaya semua OUT tetap sejajar.
+#define LIM_ONE 16777216   // gain 1,0 dalam bilangan bulat (jumlah berjalan tidak bergeser)
+typedef struct {
+  float x[LIM_LOOK];                                   // sinyal yang ditunda
+  float dqv[LIM_LOOK]; uint32_t dqn[LIM_LOOK];         // antrean nilai minimum
+  int head, count, pos;
+  int32_t avg[LIM_LOOK], sum;
+  uint32_t n; float rel; bool ready;
+} Limiter;
+static Limiter limiters[4];
+
+static inline float limiterStep(Limiter &m, float in, bool on, float lim) {
+  if (!m.ready) { m.ready = true; m.rel = 1.0f; for (int i = 0; i < LIM_LOOK; ++i) m.avg[i] = LIM_ONE; m.sum = LIM_ONE * LIM_LOOK; }
+  const float a = fabsf(in);
+  const float need = (on && a > lim) ? lim / a : 1.0f;
+  while (m.count && m.dqv[(m.head + m.count - 1) % LIM_LOOK] >= need) m.count--;
+  if (m.count && m.n - m.dqn[m.head] >= LIM_LOOK) { m.head = (m.head + 1) % LIM_LOOK; m.count--; }
+  { const int t = (m.head + m.count) % LIM_LOOK; m.dqv[t] = need; m.dqn[t] = m.n; m.count++; }
+  m.n++;
+  const float low = m.dqv[m.head];                     // gain terkecil dalam jendela
+  m.rel += (1.0f - m.rel) * 0.0004f;                   // lepas pelan (~50 ms)
+  if (low < m.rel) m.rel = low;
+  const int32_t q = (int32_t)(m.rel * (float)LIM_ONE);
+  m.sum += q - m.avg[m.pos]; m.avg[m.pos] = q;         // rata-rata = serangan halus
+  m.x[m.pos] = in;
+  m.pos = (m.pos + 1) % LIM_LOOK;
+  return m.x[m.pos] * ((float)m.sum / ((float)LIM_ONE * LIM_LOOK));
+}
+
 float processOutputChannel(OutputChannel *out, float sigL, float sigR, float master_linear, int ch_idx) {
   // Routing NONE must be silent, including filter and delay-line tails.
   if (out->routing == 3) return 0.0f;
@@ -341,39 +401,35 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
   
   o *= out->gain_linear;
   
-  if (!global_bypass) {
+  // BYPASS hanya mematikan PEQ, noise gate, dan kompresor. HPF, LPF, dan limiter TETAP aktif (pelindung speaker).
+  {
+    const bool fx = !global_bypass;
+    const bool gateOn = fx && out->gate_on, compOn = fx && out->comp_on;
     // Saat filter/kompresor baru dinyalakan, isi state dengan nilai tunak agar tidak ada "krek".
-    static bool prevHpf[4], prevLpf[4], prevComp[4], prevGate[4];
-    if (out->hpf_on && !prevHpf[ch_idx]) {
-      out->hpf.x1 = out->hpf.x2 = o; out->hpf.y1 = out->hpf.y2 = 0.0f;
-      for (int k = 0; k < 4; ++k) out->hst2[k] = 0.0f;
+    static bool prevComp[4], prevGate[4];
+    static int prevHp[4], prevLp[4];   // 0 = mati, selain itu slope yang sedang dipakai
+    const int hpNow = out->hpf_on ? out->hpf_slope : 0, lpNow = out->lpf_on ? out->lpf_slope : 0;
+    if (hpNow && hpNow != prevHp[ch_idx]) {       // baru dinyalakan / slope diganti
+      memset(out->hp.st, 0, sizeof(out->hp.st));
+      out->hp.st[0][0] = out->hp.st[0][1] = o;
     }
-    if (out->lpf_on && !prevLpf[ch_idx]) {
-      out->lpf.x1 = out->lpf.x2 = o; out->lpf.y1 = out->lpf.y2 = o;
-      out->lst2[0] = out->lst2[1] = out->lst2[2] = out->lst2[3] = o;
+    if (lpNow && lpNow != prevLp[ch_idx]) {
+      for (int k = 0; k < XO_MAX; ++k) for (int m = 0; m < 4; ++m) out->lp.st[k][m] = o;
     }
-    if (out->comp_on && !prevComp[ch_idx]) { out->comp_envelope = 0.0f; out->comp_level = fabsf(o); }
-    if (out->gate_on && !prevGate[ch_idx]) { out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = fabsf(o); }
-    prevGate[ch_idx] = out->gate_on;
-    prevHpf[ch_idx] = out->hpf_on; prevLpf[ch_idx] = out->lpf_on; prevComp[ch_idx] = out->comp_on;
+    if (compOn && !prevComp[ch_idx]) { out->comp_envelope = 0.0f; out->comp_level = fabsf(o); }
+    if (gateOn && !prevGate[ch_idx]) { out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = fabsf(o); }
+    prevGate[ch_idx] = gateOn;
+    prevHp[ch_idx] = hpNow; prevLp[ch_idx] = lpNow; prevComp[ch_idx] = compOn;
 
-    if (out->hpf_on) { o = bqC(o, out->sn_hpf, &out->hpf); if (out->hpf_slope == 24) o = bqStC(o, out->sn_hpf, out->hst2); }
-    if (out->lpf_on) { o = bqC(o, out->sn_lpf, &out->lpf); if (out->lpf_slope == 24) o = bqStC(o, out->sn_lpf, out->lst2); }
-    for (int j = 0; j < PEQ_N; ++j) o = peqStageC(o, &out->peq[j], out->sn_peq[j], out->peq_type[j] == 3 ? 1.0f : out->peq_gain[j]);
-    o = processGate(o, out);
-    o = processCompressor(o, out);
-    // Limiter puncak: puncak yang melewati ambang ditahan tepat di ambang (serangan seketika),
-    // lalu penguatan kembali pelan (~50 ms). Tidak lagi memotong gelombang (penyebab krepet saat keras).
-    static float limGr[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    if (out->limiter_on) {
-      const float lim = out->limiter_linear, a = fabsf(o);
-      const float need = (a > lim) ? lim / a : 1.0f;
-      if (need < limGr[ch_idx]) limGr[ch_idx] = need; else limGr[ch_idx] += (1.0f - limGr[ch_idx]) * 0.0004f;
-      o *= limGr[ch_idx];
-    } else limGr[ch_idx] = 1.0f;
+    if (out->hpf_on) o = xoverRun(o, &out->hp);
+    if (out->lpf_on) o = xoverRun(o, &out->lp);
+    for (int j = 0; j < PEQ_N; ++j) o = peqStageC(o, &out->peq[j], out->sn_peq[j], !fx ? 0.0f : (out->peq_type[j] == 3 ? 1.0f : out->peq_gain[j]));
+    if (fx) { o = processGate(o, out); o = processCompressor(o, out); }
   }
   
-  // Delay maks 50 ms. Buffer selalu terisi supaya tidak ada suara lama saat delay dinaikkan.
+  o = limiterStep(limiters[ch_idx], o, out->limiter_on, out->limiter_linear);
+
+  // Delay maks 100 ms. Buffer selalu terisi supaya tidak ada suara lama saat delay dinaikkan.
   {
     int &wp = delay_write_pos[ch_idx];
     delay_line[ch_idx][wp] = o;
@@ -484,17 +540,17 @@ bool loadFromNVS() {
       out->phase_180 = preferences.getBool((p + "phase").c_str(), out->phase_180);
       out->gain_db = safeNvsFloat(preferences.getFloat((p + "gain").c_str(), out->gain_db), out->gain_db, -60.0f, 12.0f);
       out->gain_linear = powf(10.0f, out->gain_db / 20.0f);
-      out->delay_ms = safeNvsFloat(preferences.getFloat((p + "delay").c_str(), out->delay_ms), out->delay_ms, 0.0f, 50.0f);
+      out->delay_ms = safeNvsFloat(preferences.getFloat((p + "delay").c_str(), out->delay_ms), out->delay_ms, 0.0f, 100.0f);
       out->routing = constrain(preferences.getInt((p + "routing").c_str(), out->routing), 0, 3);
       out->limiter_on = preferences.getBool((p + "lim_on").c_str(), out->limiter_on);
       out->limiter_thresh = safeNvsFloat(preferences.getFloat((p + "lim_t").c_str(), out->limiter_thresh), out->limiter_thresh, -20.0f, 0.0f);
       out->limiter_linear = powf(10.0f, out->limiter_thresh / 20.0f);
       out->hpf_on = preferences.getBool((p + "hpf_on").c_str(), out->hpf_on);
       out->hpf_freq = safeNvsFloat(preferences.getFloat((p + "hpf_f").c_str(), out->hpf_freq), out->hpf_freq, 20.0f, 20000.0f);
-      { int slope = preferences.getInt((p + "hpf_slope").c_str(), out->hpf_slope); out->hpf_slope = (slope == 12) ? 12 : 24; }
+      { int slope = preferences.getInt((p + "hpf_slope").c_str(), out->hpf_slope); out->hpf_slope = xoSlope(slope); }
       out->lpf_on = preferences.getBool((p + "lpf_on").c_str(), out->lpf_on);
       out->lpf_freq = safeNvsFloat(preferences.getFloat((p + "lpf_f").c_str(), out->lpf_freq), out->lpf_freq, 20.0f, 20000.0f);
-      { int slope = preferences.getInt((p + "lpf_slope").c_str(), out->lpf_slope); out->lpf_slope = (slope == 12) ? 12 : 24; }
+      { int slope = preferences.getInt((p + "lpf_slope").c_str(), out->lpf_slope); out->lpf_slope = xoSlope(slope); }
       { uint16_t pk = preferences.getUShort((p + "pety").c_str(), 0); for (int j = 0; j < PEQ_N; j++) out->peq_type[j] = (pk >> (2 * j)) & 3; }
       for (int j = 0; j < PEQ_N; j++) {
         String k = String(j + 1);
@@ -503,8 +559,7 @@ bool loadFromNVS() {
         out->peq_q[j] = safeNvsFloat(preferences.getFloat((p + "peqq" + k).c_str(), out->peq_q[j]), out->peq_q[j], 0.3f, 10.0f);
         calcBiquadPEQT(&out->peq[j], out->peq_type[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]);
       }
-      calcBiquadHighpass(&out->hpf, out->hpf_freq, 0.707f);
-      calcBiquadLowpass(&out->lpf, out->lpf_freq, 0.707f);
+      updateXover(out);
       out->comp_on = preferences.getBool((p + "comp_on").c_str(), out->comp_on);
       out->comp_thresh = safeNvsFloat(preferences.getFloat((p + "comp_t").c_str(), out->comp_thresh), out->comp_thresh, -60.0f, 0.0f);
       out->comp_ratio = safeNvsFloat(preferences.getFloat((p + "comp_r").c_str(), out->comp_ratio), out->comp_ratio, 1.0f, 20.0f);
@@ -591,11 +646,11 @@ static void presetApply(const PresetBlob &b) {
     o->is_mute = p.flags & 1; o->phase_180 = p.flags & 2; o->limiter_on = p.flags & 4;
     o->hpf_on = p.flags & 8; o->lpf_on = p.flags & 16; o->comp_on = p.flags & 32; o->gate_on = p.flags & 64;
     o->gain_db = safeNvsFloat(p.gain, o->gain_db, -60.0f, 12.0f); o->gain_linear = powf(10.0f, o->gain_db / 20.0f);
-    o->delay_ms = safeNvsFloat(p.delay, o->delay_ms, 0.0f, 50.0f);
+    o->delay_ms = safeNvsFloat(p.delay, o->delay_ms, 0.0f, 100.0f);
     o->routing = constrain((int)p.routing, 0, 3);
     o->limiter_thresh = safeNvsFloat(p.lim_t, o->limiter_thresh, -20.0f, 0.0f); o->limiter_linear = powf(10.0f, o->limiter_thresh / 20.0f);
-    o->hpf_freq = safeNvsFloat(p.hpf_f, o->hpf_freq, 20.0f, 20000.0f); o->hpf_slope = (p.hpf_slope == 12) ? 12 : 24;
-    o->lpf_freq = safeNvsFloat(p.lpf_f, o->lpf_freq, 20.0f, 20000.0f); o->lpf_slope = (p.lpf_slope == 12) ? 12 : 24;
+    o->hpf_freq = safeNvsFloat(p.hpf_f, o->hpf_freq, 20.0f, 20000.0f); o->hpf_slope = xoSlope(p.hpf_slope);
+    o->lpf_freq = safeNvsFloat(p.lpf_f, o->lpf_freq, 20.0f, 20000.0f); o->lpf_slope = xoSlope(p.lpf_slope);
     for (int j = 0; j < PEQ_N; j++) o->peq_type[j] = (b.ptypes[i] >> (2 * j)) & 3;
     for (int j = 0; j < PEQ_N; j++) {
       o->peq_freq[j] = safeNvsFloat(p.peqf[j], o->peq_freq[j], 20.0f, 20000.0f);
@@ -603,8 +658,7 @@ static void presetApply(const PresetBlob &b) {
       o->peq_q[j] = safeNvsFloat(p.peqq[j], o->peq_q[j], 0.3f, 10.0f);
       calcBiquadPEQT(&o->peq[j], o->peq_type[j], o->peq_freq[j], o->peq_gain[j], o->peq_q[j]);
     }
-    calcBiquadHighpass(&o->hpf, o->hpf_freq, 0.707f);
-    calcBiquadLowpass(&o->lpf, o->lpf_freq, 0.707f);
+    updateXover(o);
     o->comp_thresh = safeNvsFloat(p.comp_t, o->comp_thresh, -60.0f, 0.0f);
     o->comp_ratio = safeNvsFloat(p.comp_r, o->comp_ratio, 1.0f, 20.0f);
     o->comp_attack_coeff = safeNvsFloat(p.comp_a, o->comp_attack_coeff, 0.0f, 1.0f);
@@ -804,7 +858,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-28;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-33;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -866,7 +920,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       String p = cmd.substring(5);
       // Enforce physical/UI ranges on every output parameter.
       if (p == "GAIN" && (val < -60 || val > 12)) return;
-      if (p == "DELAY" && (val < 0 || val > 50)) return;
+      if (p == "DELAY" && (val < 0 || val > 100)) return;
       if ((p.endsWith("FREQ")) && (val < 20 || val > 20000)) return;
       if ((p.startsWith("PEQ") && p.endsWith("GAIN")) && (val < -15 || val > 15)) return;
       if (p == "GATE_THRESH" && (val < -80 || val > -20)) return;
@@ -883,11 +937,11 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       else if (p == "MUTE") out->is_mute = (val > 0);
       else if (p == "PHASE") out->phase_180 = (val > 0);
       else if (p == "HPF_ON") out->hpf_on = (val > 0);
-       else if (p == "HPFSLOPE") out->hpf_slope = (val >= 24) ? 24 : 12;
-      else if (p == "HPFFREQ") { out->hpf_freq = val; calcBiquadHighpass(&out->hpf, val, 0.707); }
+       else if (p == "HPFSLOPE") { out->hpf_slope = xoSlope((int)val); updateXover(out); }
+      else if (p == "HPFFREQ") { out->hpf_freq = val; updateXover(out); }
       else if (p == "LPF_ON") out->lpf_on = (val > 0);
-       else if (p == "LPFSLOPE") out->lpf_slope = (val >= 24) ? 24 : 12;
-      else if (p == "LPFFREQ") { out->lpf_freq = val; calcBiquadLowpass(&out->lpf, val, 0.707); }
+       else if (p == "LPFSLOPE") { out->lpf_slope = xoSlope((int)val); updateXover(out); }
+      else if (p == "LPFFREQ") { out->lpf_freq = val; updateXover(out); }
       else if (p.startsWith("PEQ") && p.length() == 8 && p[3] >= '1' && p[3] < '1' + PEQ_N && (p.endsWith("FREQ") || p.endsWith("GAIN"))) {
         const int j = p[3] - '1';
         if (p.endsWith("FREQ")) out->peq_freq[j] = val; else out->peq_gain[j] = val;
@@ -1037,7 +1091,7 @@ static inline int32_t toPcm32(float x) {           // resolusi 24-bit penuh ke D
 void audioProcessingTask(void *parameter) {
   // PCM1808 emits 24-bit audio in 32-bit I2S slots. Read full slots first,
   // then convert the left-justified sample to signed PCM16 for the DSP.
-  int32_t rx_raw_buf[512 * 2];
+  int32_t rx_raw_buf[BLOCK_FRAMES * 2];
   int16_t rx_buf[512 * 2], tx0_buf[512 * 2], tx1_buf[512 * 2];
   size_t bytes_read, bytes_written;
   static int32_t tx0_32[512 * 2], tx1_32[512 * 2];
@@ -1049,6 +1103,7 @@ void audioProcessingTask(void *parameter) {
       continue;
     }
 
+    const int64_t tStart = esp_timer_get_time();   // ukur lama olah blok (tanpa waktu menunggu I2S)
     int rawSamples = (int)(bytes_read / sizeof(int32_t));
 
     // Count 32-bit channel slots, retain complete L/R pairs, then down-convert.
@@ -1160,6 +1215,14 @@ void audioProcessingTask(void *parameter) {
       }
     }
 
+    {
+      static float cpuSum = 0.0f, cpuMax = 0.0f; static int cpuN = 0;
+      const float blockUs = (float)(samples / 2) * 1000000.0f / SAMPLE_RATE;
+      const float load = (float)(esp_timer_get_time() - tStart) * 100.0f / blockUs;
+      cpuSum += load; if (load > cpuMax) cpuMax = load;
+      if (++cpuN >= 100) { g_cpuAvg = (int)(cpuSum / cpuN + 0.5f); g_cpuPeak = (int)(cpuMax + 0.5f); cpuSum = cpuMax = 0.0f; cpuN = 0; }
+    }
+
     const size_t txBytes = (size_t)samples * sizeof(int32_t);
     i2s_channel_write(tx0_handle, tx0_32, txBytes, &bytes_written, portMAX_DELAY);
     i2s_channel_write(tx1_handle, tx1_32, txBytes, &bytes_written, portMAX_DELAY);
@@ -1231,6 +1294,7 @@ void bleTxTask(void *parameter) {
 
       static uint8_t oscDiv = 0;
       if ((oscDiv++ & 3) == 0) {   // osiloskop hanya tiap 4 putaran: beban BLE lebih ringan
+      snprintf(buf, sizeof(buf), "CPU:%d:%d", g_cpuAvg, g_cpuPeak); g_levelChar->setValue(buf); g_levelChar->notify(); vTaskDelay(2);
       char osc_str[300] = "OSC:"; int pos = 4;
       for(int j=0; j<50; j++) { pos += snprintf(osc_str+pos, sizeof(osc_str)-pos, "%d,", osc_buffer[j]); if(pos >= (int)sizeof(osc_str)-10) break; }
       if(pos > 4) osc_str[pos-1] = '\0';
@@ -1364,7 +1428,7 @@ void setup() {
   for(int i=0; i<4; i++) { for(int j=0; j<MAX_DELAY_SAMPLES; j++) delay_line[i][j] = 0.0f; delay_write_pos[i] = 0; }
   
   i2s_chan_config_t cfg0 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  cfg0.dma_desc_num = 6; cfg0.dma_frame_num = 240;   // antrean DMA kecil = latensi rendah (karaoke)
+  cfg0.dma_desc_num = DMA_DESC_NUM; cfg0.dma_frame_num = 240;   // antrean DMA kecil = latensi rendah (karaoke)
   esp_err_t i2s0_new_err = i2s_new_channel(&cfg0, &tx0_handle, &rx_handle);
   i2s_std_config_t std0_rx = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = (gpio_num_t)I2S0_MCLK, .bclk = (gpio_num_t)I2S0_BCK, .ws = (gpio_num_t)I2S0_WS, .dout = (gpio_num_t)I2S0_DOUT, .din = (gpio_num_t)I2S0_DIN } };
@@ -1375,19 +1439,22 @@ void setup() {
   std0_tx.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
   esp_err_t i2s0_rx_init_err = i2s0_new_err == ESP_OK ? i2s_channel_init_std_mode(rx_handle, &std0_rx) : i2s0_new_err;
   esp_err_t i2s0_tx_init_err = i2s0_new_err == ESP_OK ? i2s_channel_init_std_mode(tx0_handle, &std0_tx) : i2s0_new_err;
-  esp_err_t i2s0_rx_enable_err = i2s0_rx_init_err == ESP_OK ? i2s_channel_enable(rx_handle) : i2s0_rx_init_err;
-  esp_err_t i2s0_tx_enable_err = i2s0_tx_init_err == ESP_OK ? i2s_channel_enable(tx0_handle) : i2s0_tx_init_err;
-  Serial.printf("[I2S0 INIT] new=%s rx_init=%s tx_init=%s rx_enable=%s tx_enable=%s\n",
-    esp_err_to_name(i2s0_new_err), esp_err_to_name(i2s0_rx_init_err), esp_err_to_name(i2s0_tx_init_err),
-    esp_err_to_name(i2s0_rx_enable_err), esp_err_to_name(i2s0_tx_enable_err));
-  
   i2s_chan_config_t cfg1 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-  cfg1.dma_desc_num = 6; cfg1.dma_frame_num = 240;
+  cfg1.dma_desc_num = DMA_DESC_NUM; cfg1.dma_frame_num = 240;
   i2s_new_channel(&cfg1, &tx1_handle, NULL);
   i2s_std_config_t std1 = { .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(48000), .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
     .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = (gpio_num_t)I2S1_BCK, .ws = (gpio_num_t)I2S1_WS, .dout = (gpio_num_t)I2S1_DOUT, .din = I2S_GPIO_UNUSED } };
   std1.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
-  i2s_channel_init_std_mode(tx1_handle, &std1); i2s_channel_enable(tx1_handle);
+  esp_err_t i2s1_init_err = i2s_channel_init_std_mode(tx1_handle, &std1);
+
+  // Semua jalur disiapkan dulu, lalu dinyalakan berurutan TANPA jeda (tanpa print di antaranya)
+  // supaya OUT 1-2 dan OUT 3-4 mulai hampir bersamaan.
+  esp_err_t i2s0_rx_enable_err = i2s0_rx_init_err == ESP_OK ? i2s_channel_enable(rx_handle) : i2s0_rx_init_err;
+  esp_err_t i2s0_tx_enable_err = i2s0_tx_init_err == ESP_OK ? i2s_channel_enable(tx0_handle) : i2s0_tx_init_err;
+  esp_err_t i2s1_tx_enable_err = i2s1_init_err == ESP_OK ? i2s_channel_enable(tx1_handle) : i2s1_init_err;
+  Serial.printf("[I2S INIT] new=%s rx_init=%s tx_init=%s tx1_init=%s rx_enable=%s tx_enable=%s tx1_enable=%s\n",
+    esp_err_to_name(i2s0_new_err), esp_err_to_name(i2s0_rx_init_err), esp_err_to_name(i2s0_tx_init_err), esp_err_to_name(i2s1_init_err),
+    esp_err_to_name(i2s0_rx_enable_err), esp_err_to_name(i2s0_tx_enable_err), esp_err_to_name(i2s1_tx_enable_err));
   
   BLEDevice::init("DLMS_CUSTOM");
   BLEDevice::setMTU(247);
@@ -1410,7 +1477,7 @@ void setup() {
     out->gain_db = 0.0f; out->gain_linear = 1.0f; out->limiter_thresh = 0.0f; out->limiter_linear = 1.0f;
     out->gate_on = false; out->gate_thresh = -60.0f; out->gate_atk_coeff = expf(-1.0f / (5.0f * 48.0f)); out->gate_rel_coeff = expf(-1.0f / (150.0f * 48.0f)); out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = 0.0f; out->gate_thr_lin = 0.0f; out->gate_thr_cached = 0.0f;
     out->comp_attack_coeff = expf(-1.0f / (10.0 * 48.0f)); out->comp_release_coeff = expf(-1.0f / (200.0 * 48.0f));
-    calcBiquadHighpass(&out->hpf, 20, 0.707); calcBiquadLowpass(&out->lpf, 20000, 0.707);
+    out->hpf_freq = 20.0f; out->lpf_freq = 20000.0f; updateXover(out);
     { const float df[PEQ_N] = {100.0f, 1000.0f, 5000.0f, 250.0f, 2000.0f, 8000.0f, 12000.0f}; for (int j = 0; j < PEQ_N; ++j) out->peq_freq[j] = df[j]; }
     for(int j=0; j<PEQ_N; j++) { out->peq_type[j] = 0; out->peq_gain[j] = 0.0f; out->peq_q[j] = 1.0f; calcBiquadPEQT(&out->peq[j], out->peq_type[j], out->peq_freq[j], out->peq_gain[j], out->peq_q[j]); }
   }
@@ -1421,7 +1488,11 @@ void setup() {
   calcBiquadPEQ(&inR.peq, inR.peq_freq, inR.peq_gain, 1.0f);
 
   preferences.begin("dlms_v11", false); preferences.end();  // buat namespace NVS di boot pertama
-  loadFromNVS();
+  // Belum ada setelan tersimpan (ESP32 baru / terhapus): mulai pelan. Crossover belum aktif, jadi jangan langsung keras.
+  if (!loadFromNVS()) {
+    master_volume = FIRST_BOOT_MASTER_DB;
+    master_linear_cached = powf(10.0f, master_volume / 20.0f);
+  }
   {
     int act = 0, fresh = 0;
     if (preStore.begin("dlms_pre", false)) { act = constrain((int)preStore.getUChar("act", 0), 0, 4); fresh = preStore.getUChar("fresh", 0); preStore.end(); }
@@ -1433,8 +1504,8 @@ void setup() {
   xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-28 siap.");
-  Serial.println("🔧 BUILD: FINAL-28 (tombol fisik, anti-klepet)");
+  Serial.println("🚀 Firmware FINAL-33 siap.");
+  Serial.println("🔧 BUILD: FINAL-33 (beban CPU asli, delay 100 ms)");
 }
 
 void loop() {
