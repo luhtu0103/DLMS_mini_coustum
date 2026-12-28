@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-34
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-35
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -871,7 +871,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-34;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-35;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1026,7 +1026,7 @@ void processFFT() {
 }
 
 // ---- Spektrum 4 output: 7 pita (60,150,400,1k,2.4k,6k,15k Hz), skala 0-100 = -60..+10 dBFS ----
-static float outFftBuf[4][FFT_SIZE];
+static float (*outFftBuf)[FFT_SIZE] = NULL;   // 4 x FFT_SIZE, di PSRAM (hemat RAM internal)
 volatile int spectrumOut[4][7] = {{0}};
 static const int OUT_BAND_EDGE_HZ[8] = {20, 95, 245, 632, 1549, 3795, 9487, 20000};
 
@@ -1194,7 +1194,7 @@ void audioProcessingTask(void *parameter) {
       float o4 = processOutputChannel(&out4, sampL, sampR, ml, 3);
       
       // Kumpulkan sampel untuk spektrum (hanya saat aplikasi tersambung dan analisis sebelumnya selesai).
-      if (deviceConnected && !__atomic_load_n(&g_anBusy, __ATOMIC_ACQUIRE)) {
+      if (deviceConnected && g_anTask && !__atomic_load_n(&g_anBusy, __ATOMIC_ACQUIRE)) {
         const int n = fft_sample_count;
         fft_buffer[n] = (rawL + rawR) * 0.5f;
         outFftBuf[0][n] = o1; outFftBuf[1][n] = o2; outFftBuf[2][n] = o3; outFftBuf[3][n] = o4;
@@ -1438,13 +1438,20 @@ void buttonTask(void *parameter) {
   }
 }
 
+// Buffer analisis spektrum ditaruh di PSRAM; kalau PSRAM tidak ada, pakai RAM biasa.
+static void *bigAlloc(size_t n) {
+  void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p ? p : malloc(n);
+}
+
 void setup() {
   Serial.begin(115200);
   g_nvsMux = xSemaphoreCreateRecursiveMutex();
   preStoreInit();
-  fft_buffer = (float*)heap_caps_malloc(sizeof(float)*FFT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  fft_input = (float*)heap_caps_malloc(sizeof(float)*FFT_SIZE*2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  window = (float*)heap_caps_malloc(sizeof(float)*FFT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  fft_buffer = (float*)bigAlloc(sizeof(float)*FFT_SIZE);
+  fft_input = (float*)bigAlloc(sizeof(float)*FFT_SIZE*2);
+  window = (float*)bigAlloc(sizeof(float)*FFT_SIZE);
+  outFftBuf = (float (*)[FFT_SIZE])bigAlloc(sizeof(float) * 4 * FFT_SIZE);
   dsps_wind_hann_f32(window, FFT_SIZE);
   dsps_fft2r_init_fc32(NULL, FFT_SIZE);
   
@@ -1524,12 +1531,15 @@ void setup() {
     g_hwMute = false;
   }
 
-  xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
-  xTaskCreatePinnedToCore(analysisTask, "Analysis", 6144, NULL, 1, &g_anTask, 0);   // harus dibuat sebelum tugas audio
-  xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
-  xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
-  Serial.println("🚀 Firmware FINAL-34 siap.");
-  Serial.println("🔧 BUILD: FINAL-34 (spektrum dipindah ke core 0)");
+  // Yang penting dibuat dulu; analisis spektrum terakhir (kalau RAM kurang, hanya spektrum yang hilang).
+  const BaseType_t okAudio = xTaskCreatePinnedToCore(audioProcessingTask, "Audio", 16384, NULL, 5, NULL, 1);
+  const BaseType_t okBle = xTaskCreatePinnedToCore(bleTxTask, "BleTx", 8192, NULL, 3, NULL, 0);
+  const BaseType_t okBtn = xTaskCreatePinnedToCore(buttonTask, "Buttons", 6144, NULL, 2, NULL, 0);
+  const BaseType_t okAn = xTaskCreatePinnedToCore(analysisTask, "Analysis", 6144, NULL, 1, &g_anTask, 0);
+  Serial.printf("[TASK] audio=%d ble=%d tombol=%d analisis=%d  RAM internal bebas=%u\n", (int)okAudio, (int)okBle, (int)okBtn, (int)okAn,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  Serial.println("🚀 Firmware FINAL-35 siap.");
+  Serial.println("🔧 BUILD: FINAL-35 (hemat RAM internal)");
 }
 
 void loop() {
