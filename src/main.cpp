@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-35
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-36
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -403,6 +403,14 @@ static inline float limiterStep(Limiter &m, float in, bool on, float lim) {
   return m.x[m.pos] * ((float)m.sum * kInv);
 }
 
+// Geser nilai gain sedikit demi sedikit tiap sampel (~10 ms) supaya tidak "kretek" saat diubah.
+static inline float glide(float &cur, float target) {
+  cur += (target - cur) * 0.002f;
+  if (fabsf(target - cur) < 0.0002f) cur = target;
+  return cur;
+}
+static float smGain[4], smOut[4];   // gain OUT dan mute/fase yang sudah dihaluskan (mulai 0 = fade-in saat menyala)
+
 float processOutputChannel(OutputChannel *out, float sigL, float sigR, float master_linear, int ch_idx) {
   // Routing NONE must be silent, including filter and delay-line tails.
   if (out->routing == 3) return 0.0f;
@@ -412,7 +420,7 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
   else if (out->routing == 2) o = (sigL + sigR) * 0.5f;
   else o = 0.0f; // routing 3 = none/silence
   
-  o *= out->gain_linear;
+  o *= glide(smGain[ch_idx], out->gain_linear);
   
   // BYPASS hanya mematikan PEQ, noise gate, dan kompresor. HPF, LPF, dan limiter TETAP aktif (pelindung speaker).
   {
@@ -455,9 +463,8 @@ float processOutputChannel(OutputChannel *out, float sigL, float sigR, float mas
     if (++wp >= MAX_DELAY_SAMPLES) wp = 0;
   }
   
-  if (out->phase_180) o = -o;
-  o *= master_linear; 
-  if (out->is_mute) o = 0; 
+  o *= glide(smOut[ch_idx], out->is_mute ? 0.0f : (out->phase_180 ? -1.0f : 1.0f));   // mute & fase juga halus
+  o *= master_linear;
   return constrain(o, -4.0f, 4.0f);   // lewat 1,0 dibulatkan halus oleh softClip di tahap keluaran (bukan dipotong rata)
 }
 
@@ -871,7 +878,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-35;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-36;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1140,7 +1147,8 @@ void audioProcessingTask(void *parameter) {
     const size_t validBytes = (size_t)samples * sizeof(int16_t);
     static float s_muteGain = 1.0f;   // fade mute-semua supaya tidak "krek"
     { float tgt = g_hwMute ? 0.0f : 1.0f; s_muteGain += (tgt - s_muteGain) * 0.2f; if (fabsf(tgt - s_muteGain) < 0.001f) s_muteGain = tgt; }
-    float master_linear = master_linear_cached * s_muteGain;
+    const float masterTarget = master_linear_cached * s_muteGain;
+    static float smMaster = 0.0f, smInL = 0.0f, smInR = 0.0f;
     // Senyap sementara (tulis flash / ganti preset): ramp halus per sampel, turun cepat, naik pelan.
     static float s_duck = 1.0f;
     if (g_duckTarget < 1.0f && (int32_t)(millis() - g_duckDeadline) > 0) g_duckTarget = 1.0f;
@@ -1183,11 +1191,11 @@ void audioProcessingTask(void *parameter) {
       
       if (gen_type != 0) { const float toneScale = gen_level_linear; rawL *= toneScale; rawR *= toneScale; }
 
-      float sampL = inL.is_mute ? 0 : peqStage(rawL * inL.gain_linear, &inL.peq, inL.peq_gain);
-      float sampR = inR.is_mute ? 0 : peqStage(rawR * inR.gain_linear, &inR.peq, inR.peq_gain);
+      float sampL = peqStage(rawL * glide(smInL, inL.is_mute ? 0.0f : inL.gain_linear), &inL.peq, inL.peq_gain);
+      float sampR = peqStage(rawR * glide(smInR, inR.is_mute ? 0.0f : inR.gain_linear), &inR.peq, inR.peq_gain);
       processInputGate(sampL, sampR);
       
-      const float ml = master_linear * (duckStart + (duckEnd - duckStart) * ((float)i * duckInv));
+      const float ml = glide(smMaster, masterTarget) * (duckStart + (duckEnd - duckStart) * ((float)i * duckInv));
       float o1 = processOutputChannel(&out1, sampL, sampR, ml, 0);
       float o2 = processOutputChannel(&out2, sampL, sampR, ml, 1);
       float o3 = processOutputChannel(&out3, sampL, sampR, ml, 2);
@@ -1538,8 +1546,8 @@ void setup() {
   const BaseType_t okAn = xTaskCreatePinnedToCore(analysisTask, "Analysis", 6144, NULL, 1, &g_anTask, 0);
   Serial.printf("[TASK] audio=%d ble=%d tombol=%d analisis=%d  RAM internal bebas=%u\n", (int)okAudio, (int)okBle, (int)okBtn, (int)okAn,
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-  Serial.println("🚀 Firmware FINAL-35 siap.");
-  Serial.println("🔧 BUILD: FINAL-35 (hemat RAM internal)");
+  Serial.println("🚀 Firmware FINAL-36 siap.");
+  Serial.println("🔧 BUILD: FINAL-36 (volume & gain halus)");
 }
 
 void loop() {
