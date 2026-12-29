@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-36
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-37
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -57,6 +57,10 @@ typedef struct {
   float sn[XO_MAX][5]; int sn_n;    // salinan per blok
   float st[XO_MAX][4];              // state (x1,x2,y1,y2) tiap tahap
 } Xover;
+
+// Kode pengolah suara ditaruh di IRAM (RAM cepat) supaya tidak menunggu flash.
+// Fungsi kecil dipaksa menyatu (inline) ke pemanggilnya yang ada di IRAM.
+#define HOT static inline __attribute__((always_inline))
 
 #define PEQ_N 7   // jumlah band PEQ per output
 
@@ -254,7 +258,7 @@ static void updateXover(OutputChannel *o) {
   calcXover(&o->lp, false, o->lpf_freq, o->lpf_slope);
 }
 
-float processBiquad(float input, biquad_t *f) {
+HOT float processBiquad(float input, biquad_t *f) {
   float b0,b1,b2,a1,a2;
   portENTER_CRITICAL(&dspCoeffMux); b0=f->b0; b1=f->b1; b2=f->b2; a1=f->a1; a2=f->a2; portEXIT_CRITICAL(&dspCoeffMux);
   float y = (b0 * input) + (b1 * f->x1) + (b2 * f->x2) - (a1 * f->y1) - (a2 * f->y2);
@@ -272,7 +276,7 @@ float processBiquadSt(float input, biquad_t *f, float *st) {
 }
 
 // Salin koefisien sekali per blok (satu critical section) -> proses per sampel tanpa lock.
-void snapshotCoeffs(OutputChannel *o) {
+void IRAM_ATTR snapshotCoeffs(OutputChannel *o) {
   portENTER_CRITICAL(&dspCoeffMux);
   memcpy(o->hp.sn, o->hp.c, sizeof(o->hp.c)); o->hp.sn_n = o->hp.n;
   memcpy(o->lp.sn, o->lp.c, sizeof(o->lp.c)); o->lp.sn_n = o->lp.n;
@@ -282,24 +286,24 @@ void snapshotCoeffs(OutputChannel *o) {
   }
   portEXIT_CRITICAL(&dspCoeffMux);
 }
-static inline float bqC(float x, const float *c, biquad_t *f) {
+HOT float bqC(float x, const float *c, biquad_t *f) {
   float y = c[0]*x + c[1]*f->x1 + c[2]*f->x2 - c[3]*f->y1 - c[4]*f->y2;
   f->x2 = f->x1; f->x1 = x; f->y2 = f->y1; f->y1 = y;
   return y;
 }
-static inline float bqStC(float x, const float *c, float *st) {
+HOT float bqStC(float x, const float *c, float *st) {
   float y = c[0]*x + c[1]*st[0] + c[2]*st[1] - c[3]*st[2] - c[4]*st[3];
   st[1] = st[0]; st[0] = x; st[3] = st[2]; st[2] = y;
   return y;
 }
 
-static inline float xoverRun(float x, Xover *f) {
+HOT float xoverRun(float x, Xover *f) {
   for (int i = 0; i < f->sn_n; ++i) x = bqStC(x, f->sn[i], f->st[i]);
   return x;
 }
 
 // Noise gate: di bawah ambang suara ditutup (dengan fade halus, tanpa klik); histeresis 3 dB.
-static inline float processGate(float x, OutputChannel *o) {
+HOT float processGate(float x, OutputChannel *o) {
   if (!o->gate_on) return x;
   const float a = fabsf(x);
   o->gate_level = (a > o->gate_level) ? a : o->gate_level * 0.9995f;
@@ -315,7 +319,7 @@ static inline float processGate(float x, OutputChannel *o) {
   return x * o->gate_gain;
 }
 
-static inline void processInputGate(float &l, float &r) {
+HOT void processInputGate(float &l, float &r) {
   if (!ing.on) { ing.prev_on = false; return; }
   const float a = fmaxf(fabsf(l), fabsf(r));
   if (!ing.prev_on) { ing.prev_on = true; ing.gain = 1.0f; ing.open = true; ing.level = a; }
@@ -332,7 +336,7 @@ static inline void processInputGate(float &l, float &r) {
   l *= ing.gain; r *= ing.gain;
 }
 
-float processCompressor(float input, OutputChannel *out) {
+HOT float processCompressor(float input, OutputChannel *out) {
   if (!out->comp_on) return input;
   // Detektor puncak: naik instan, turun pelan (~40 ms) supaya penguatan tidak
   // berubah di frekuensi audio (penyebab distorsi/kresek).
@@ -355,11 +359,11 @@ float processCompressor(float input, OutputChannel *out) {
 
 // Tahap PEQ: kalau gain 0 dB filter bersifat identitas, lewati hitungan (hemat CPU)
 // dan jaga state tetap mengikuti sinyal supaya tidak ada lonjakan saat gain dinaikkan.
-static inline float peqStage(float x, biquad_t *f, float gain_db) {
+HOT float peqStage(float x, biquad_t *f, float gain_db) {
   if (gain_db == 0.0f) { f->x1 = f->x2 = f->y1 = f->y2 = x; return x; }
   return processBiquad(x, f);
 }
-static inline float peqStageC(float x, biquad_t *f, const float *c, float gain_db) {
+HOT float peqStageC(float x, biquad_t *f, const float *c, float gain_db) {
   if (gain_db == 0.0f) { f->x1 = f->x2 = f->y1 = f->y2 = x; return x; }
   return bqC(x, c, f);
 }
@@ -376,7 +380,7 @@ typedef struct {
 } Limiter;
 static Limiter limiters[4];
 
-static inline float limiterStep(Limiter &m, float in, bool on, float lim) {
+HOT float limiterStep(Limiter &m, float in, bool on, float lim) {
   if (!m.ready) { m.ready = true; m.rel = 1.0f; for (int i = 0; i < LIM_LOOK; ++i) m.avg[i] = LIM_ONE; m.sum = LIM_ONE * LIM_LOOK; }
   const float a = fabsf(in);
   const float need = (on && a > lim) ? lim / a : 1.0f;
@@ -404,14 +408,14 @@ static inline float limiterStep(Limiter &m, float in, bool on, float lim) {
 }
 
 // Geser nilai gain sedikit demi sedikit tiap sampel (~10 ms) supaya tidak "kretek" saat diubah.
-static inline float glide(float &cur, float target) {
+HOT float glide(float &cur, float target) {
   cur += (target - cur) * 0.002f;
   if (fabsf(target - cur) < 0.0002f) cur = target;
   return cur;
 }
 static float smGain[4], smOut[4];   // gain OUT dan mute/fase yang sudah dihaluskan (mulai 0 = fade-in saat menyala)
 
-float processOutputChannel(OutputChannel *out, float sigL, float sigR, float master_linear, int ch_idx) {
+float IRAM_ATTR __attribute__((noinline)) processOutputChannel(OutputChannel *out, float sigL, float sigR, float master_linear, int ch_idx) {
   // Routing NONE must be silent, including filter and delay-line tails.
   if (out->routing == 3) return 0.0f;
   float o = 0;
@@ -878,7 +882,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-36;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-37;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1085,7 +1089,7 @@ void processOutputSpectra() {
 
 // Soft-clip: float di atas 0.89 dilengkungkan halus (bukan wrap / potong keras).
 // Dulu float di-cast ke int16 SEBELUM dibatasi sehingga puncak > 1.0 "membungkus" (krek-krek).
-static inline float softClip(float x) {
+HOT float softClip(float x) {
   const float KNEE = 0.89f;
   float ax = fabsf(x);
   if (ax > KNEE) {
@@ -1096,12 +1100,12 @@ static inline float softClip(float x) {
   }
   return x;
 }
-static inline int16_t toPcm16(float x) {           // hanya untuk meter / osiloskop
+HOT int16_t toPcm16(float x) {           // hanya untuk meter / osiloskop
   int v = (int)(softClip(x) * 32767.0f);
   if (v > 32767) v = 32767; if (v < -32768) v = -32768;
   return (int16_t)v;
 }
-static inline int32_t toPcm32(float x) {           // resolusi 24-bit penuh ke DAC (kiri-rata di slot 32 bit)
+HOT int32_t toPcm32(float x) {           // resolusi 24-bit penuh ke DAC (kiri-rata di slot 32 bit)
   int32_t v = (int32_t)(softClip(x) * 8388607.0f);
   if (v > 8388607) v = 8388607; if (v < -8388608) v = -8388608;
   return (int32_t)((uint32_t)v << 8);
@@ -1117,7 +1121,7 @@ void analysisTask(void *parameter) {
   }
 }
 
-void audioProcessingTask(void *parameter) {
+void IRAM_ATTR audioProcessingTask(void *parameter) {
   // PCM1808 emits 24-bit audio in 32-bit I2S slots. Read full slots first,
   // then convert the left-justified sample to signed PCM16 for the DSP.
   int32_t rx_raw_buf[BLOCK_FRAMES * 2];
@@ -1546,8 +1550,8 @@ void setup() {
   const BaseType_t okAn = xTaskCreatePinnedToCore(analysisTask, "Analysis", 6144, NULL, 1, &g_anTask, 0);
   Serial.printf("[TASK] audio=%d ble=%d tombol=%d analisis=%d  RAM internal bebas=%u\n", (int)okAudio, (int)okBle, (int)okBtn, (int)okAn,
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-  Serial.println("🚀 Firmware FINAL-36 siap.");
-  Serial.println("🔧 BUILD: FINAL-36 (volume & gain halus)");
+  Serial.println("🚀 Firmware FINAL-37 siap.");
+  Serial.println("🔧 BUILD: FINAL-37 (audio di IRAM)");
 }
 
 void loop() {
