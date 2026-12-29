@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-37
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-38
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -79,6 +79,9 @@ typedef struct {
   bool gate_on; float gate_thresh; float gate_atk_coeff, gate_rel_coeff;   // noise gate
   float gate_level, gate_gain, gate_thr_lin, gate_thr_cached; bool gate_open;
   float comp_thr_lin, comp_thr_cached; // cache ambang linear (hemat log10f)
+  bool ds_on; float ds_freq, ds_thresh, ds_amt;          // de-esser: frekuensi (Hz), ambang (dB), reduksi maks (dB)
+  float ds_c[5], sn_ds[5], ds_st[4];                     // filter band-pass pendeteksi (koefisien, salinan blok, state)
+  float ds_env, ds_gr, ds_thr_lin, ds_thr_cached;        // detektor, reduksi halus (dB), cache ambang linear
 } OutputChannel;
 
 OutputChannel out1, out2, out3, out4;
@@ -275,6 +278,15 @@ float processBiquadSt(float input, biquad_t *f, float *st) {
   return y;
 }
 
+// De-esser: band-pass (RBJ, puncak 0 dB, Q 1.4) di frekuensi desis. Dipakai sebagai pendeteksi sekaligus pemisah pita.
+void calcDeEss(OutputChannel *o) {
+  float f = o->ds_freq; if (f < 2000.0f) f = 2000.0f; if (f > 12000.0f) f = 12000.0f;
+  const float w0 = 2.0f*(float)M_PI*f/SAMPLE_RATE, al = sinf(w0)/(2.0f*1.4f), cw = cosf(w0), a0 = 1.0f + al;
+  float c[5] = { al/a0, 0.0f, -al/a0, (-2.0f*cw)/a0, (1.0f-al)/a0 };
+  portENTER_CRITICAL(&dspCoeffMux);
+  for (int i = 0; i < 5; ++i) o->ds_c[i] = c[i];
+  portEXIT_CRITICAL(&dspCoeffMux);
+}
 // Salin koefisien sekali per blok (satu critical section) -> proses per sampel tanpa lock.
 void IRAM_ATTR snapshotCoeffs(OutputChannel *o) {
   portENTER_CRITICAL(&dspCoeffMux);
@@ -284,6 +296,7 @@ void IRAM_ATTR snapshotCoeffs(OutputChannel *o) {
     const biquad_t *q = &o->peq[j];
     o->sn_peq[j][0]=q->b0; o->sn_peq[j][1]=q->b1; o->sn_peq[j][2]=q->b2; o->sn_peq[j][3]=q->a1; o->sn_peq[j][4]=q->a2;
   }
+  for (int i = 0; i < 5; ++i) o->sn_ds[i] = o->ds_c[i];
   portEXIT_CRITICAL(&dspCoeffMux);
 }
 HOT float bqC(float x, const float *c, biquad_t *f) {
@@ -355,6 +368,25 @@ HOT float processCompressor(float input, OutputChannel *out) {
   out->comp_envelope = coeff * out->comp_envelope + (1.0f - coeff) * gr_db;
   if (out->comp_envelope < 0.01f) return input;   // reduksi < 0,01 dB: lewati expf
   return input * expf(-out->comp_envelope * 0.11512925465f);
+}
+
+// De-esser (pemisah pita): ukur desis lewat band-pass, kurangi HANYA pita itu saat melewati ambang.
+HOT float processDeEss(float x, OutputChannel *out) {
+  const float s = bqStC(x, out->sn_ds, out->ds_st);
+  const float a = fabsf(s);
+  out->ds_env = (a > out->ds_env) ? a : out->ds_env * 0.998f;      // naik instan, turun ~10 ms
+  if (out->ds_thr_lin <= 0.0f || out->ds_thresh != out->ds_thr_cached) {
+    out->ds_thr_cached = out->ds_thresh;
+    out->ds_thr_lin = powf(10.0f, out->ds_thresh / 20.0f);
+  }
+  float gr = 0.0f;
+  if (out->ds_env > out->ds_thr_lin) {                              // log10f hanya di atas ambang
+    gr = (20.0f * log10f(out->ds_env + 1e-6f) - out->ds_thresh) * 0.75f;   // rasio 4:1
+    if (gr > out->ds_amt) gr = out->ds_amt;
+  }
+  out->ds_gr = (gr > out->ds_gr) ? 0.95f * out->ds_gr + 0.05f * gr : 0.999f * out->ds_gr + 0.001f * gr;
+  if (out->ds_gr < 0.01f) return x;
+  return x - (1.0f - expf(-out->ds_gr * 0.11512925465f)) * s;
 }
 
 // Tahap PEQ: kalau gain 0 dB filter bersifat identitas, lewati hitungan (hemat CPU)
@@ -431,7 +463,7 @@ float IRAM_ATTR __attribute__((noinline)) processOutputChannel(OutputChannel *ou
     const bool fx = !global_bypass;
     const bool gateOn = fx && out->gate_on, compOn = fx && out->comp_on;
     // Saat filter/kompresor baru dinyalakan, isi state dengan nilai tunak agar tidak ada "krek".
-    static bool prevComp[4], prevGate[4];
+    static bool prevComp[4], prevGate[4], prevDs[4];
     static int prevHp[4], prevLp[4];   // 0 = mati, selain itu slope yang sedang dipakai
     const int hpNow = out->hpf_on ? out->hpf_slope : 0, lpNow = out->lpf_on ? out->lpf_slope : 0;
     if (hpNow && hpNow != prevHp[ch_idx]) {       // baru dinyalakan / slope diganti
@@ -443,13 +475,16 @@ float IRAM_ATTR __attribute__((noinline)) processOutputChannel(OutputChannel *ou
     }
     if (compOn && !prevComp[ch_idx]) { out->comp_envelope = 0.0f; out->comp_level = fabsf(o); }
     if (gateOn && !prevGate[ch_idx]) { out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = fabsf(o); }
+    const bool dsOn = fx && out->ds_on;
+    if (dsOn && !prevDs[ch_idx]) { memset(out->ds_st, 0, sizeof(out->ds_st)); out->ds_env = 0.0f; out->ds_gr = 0.0f; }
+    prevDs[ch_idx] = dsOn;
     prevGate[ch_idx] = gateOn;
     prevHp[ch_idx] = hpNow; prevLp[ch_idx] = lpNow; prevComp[ch_idx] = compOn;
 
     if (out->hpf_on) o = xoverRun(o, &out->hp);
     if (out->lpf_on) o = xoverRun(o, &out->lp);
     for (int j = 0; j < PEQ_N; ++j) o = peqStageC(o, &out->peq[j], out->sn_peq[j], !fx ? 0.0f : (out->peq_type[j] == 3 ? 1.0f : out->peq_gain[j]));
-    if (fx) { o = processGate(o, out); o = processCompressor(o, out); }
+    if (fx) { o = processGate(o, out); o = processCompressor(o, out); if (dsOn) o = processDeEss(o, out); }
   }
   
   o = limiterStep(limiters[ch_idx], o, out->limiter_on, out->limiter_linear);
@@ -518,6 +553,10 @@ bool saveToNVS() {
     preferences.putFloat((p + "comp_r").c_str(), out->comp_ratio);
     preferences.putFloat((p + "comp_a").c_str(), out->comp_attack_coeff);
     preferences.putFloat((p + "comp_rel").c_str(), out->comp_release_coeff);
+    preferences.putBool((p + "ds_on").c_str(), out->ds_on);
+    preferences.putFloat((p + "ds_f").c_str(), out->ds_freq);
+    preferences.putFloat((p + "ds_t").c_str(), out->ds_thresh);
+    preferences.putFloat((p + "ds_a").c_str(), out->ds_amt);
     preferences.putBool((p + "gate_on").c_str(), out->gate_on);
     preferences.putFloat((p + "gate_t").c_str(), out->gate_thresh);
     preferences.putFloat((p + "gate_a").c_str(), out->gate_atk_coeff);
@@ -590,6 +629,11 @@ bool loadFromNVS() {
       out->comp_attack_coeff = safeNvsFloat(preferences.getFloat((p + "comp_a").c_str(), out->comp_attack_coeff), out->comp_attack_coeff, 0.0f, 1.0f);
       out->comp_release_coeff = safeNvsFloat(preferences.getFloat((p + "comp_rel").c_str(), out->comp_release_coeff), out->comp_release_coeff, 0.0f, 1.0f);
       out->comp_envelope = 0.0f;
+      out->ds_on = preferences.getBool((p + "ds_on").c_str(), out->ds_on);
+      out->ds_freq = safeNvsFloat(preferences.getFloat((p + "ds_f").c_str(), out->ds_freq), out->ds_freq, 2000.0f, 12000.0f);
+      out->ds_thresh = safeNvsFloat(preferences.getFloat((p + "ds_t").c_str(), out->ds_thresh), out->ds_thresh, -60.0f, -5.0f);
+      out->ds_amt = safeNvsFloat(preferences.getFloat((p + "ds_a").c_str(), out->ds_amt), out->ds_amt, 0.0f, 18.0f);
+      calcDeEss(out); out->ds_thr_lin = 0.0f;
       out->gate_on = preferences.getBool((p + "gate_on").c_str(), out->gate_on);
       out->gate_thresh = safeNvsFloat(preferences.getFloat((p + "gate_t").c_str(), out->gate_thresh), out->gate_thresh, -80.0f, -20.0f);
       out->gate_atk_coeff = safeNvsFloat(preferences.getFloat((p + "gate_a").c_str(), out->gate_atk_coeff), out->gate_atk_coeff, 0.0f, 1.0f);
@@ -637,8 +681,16 @@ typedef struct {
   float inL_gain, inL_pf, inL_pg, inR_gain, inR_pf, inR_pg;
   float ig_t, ig_a, ig_r;
   uint16_t ptypes[4];   // jenis band PEQ per OUT (2 bit per band); blob lama (tanpa ini) tetap bisa dibaca
+  uint8_t ds_on[4];     // de-esser per OUT; blob lama (tanpa ini) tetap bisa dibaca
+  float ds_f[4], ds_t[4], ds_a[4];
 } PresetBlob;
-#define PRESET_LEGACY_SIZE offsetof(PresetBlob, ptypes)
+#define PRESET_LEGACY_SIZE offsetof(PresetBlob, ptypes)     // tanpa jenis band & de-esser
+#define PRESET_MID_SIZE offsetof(PresetBlob, ds_on)         // tanpa de-esser
+static inline bool presetSizeOk(size_t l) { return l == sizeof(PresetBlob) || l == PRESET_MID_SIZE || l == PRESET_LEGACY_SIZE; }
+static void presetBlobDefaults(PresetBlob &b) {   // nilai de-esser untuk blob lama yang tidak memilikinya
+  memset(&b, 0, sizeof(b));
+  for (int i = 0; i < 4; i++) { b.ds_f[i] = 6500.0f; b.ds_t[i] = -28.0f; b.ds_a[i] = 8.0f; }
+}
 
 static OutputChannel *outPtr(int i) { return (i == 1) ? &out1 : (i == 2) ? &out2 : (i == 3) ? &out3 : &out4; }
 
@@ -657,6 +709,7 @@ static void presetCapture(PresetBlob &b) {
   }
   b.inL_gain = inL.gain_db; b.inL_pf = inL.peq_freq; b.inL_pg = inL.peq_gain; b.inL_mute = inL.is_mute ? 1 : 0;
   b.inR_gain = inR.gain_db; b.inR_pf = inR.peq_freq; b.inR_pg = inR.peq_gain; b.inR_mute = inR.is_mute ? 1 : 0;
+  for (int i = 0; i < 4; i++) { OutputChannel *o = outPtr(i + 1); b.ds_on[i] = o->ds_on ? 1 : 0; b.ds_f[i] = o->ds_freq; b.ds_t[i] = o->ds_thresh; b.ds_a[i] = o->ds_amt; }
   b.ig_on = ing.on ? 1 : 0; b.ig_t = ing.thresh; b.ig_a = ing.atk_c; b.ig_r = ing.rel_c;
   for (int i = 0; i < 4; i++) { OutputChannel *o = outPtr(i + 1); uint16_t pk = 0; for (int j = 0; j < PEQ_N; j++) pk |= (uint16_t)(o->peq_type[j] & 3) << (2 * j); b.ptypes[i] = pk; }
 }
@@ -688,6 +741,11 @@ static void presetApply(const PresetBlob &b) {
     o->comp_attack_coeff = safeNvsFloat(p.comp_a, o->comp_attack_coeff, 0.0f, 1.0f);
     o->comp_release_coeff = safeNvsFloat(p.comp_rel, o->comp_release_coeff, 0.0f, 1.0f);
     o->comp_envelope = 0.0f;
+    o->ds_on = b.ds_on[i] != 0;
+    o->ds_freq = safeNvsFloat(b.ds_f[i], o->ds_freq, 2000.0f, 12000.0f);
+    o->ds_thresh = safeNvsFloat(b.ds_t[i], o->ds_thresh, -60.0f, -5.0f);
+    o->ds_amt = safeNvsFloat(b.ds_a[i], o->ds_amt, 0.0f, 18.0f);
+    calcDeEss(o); o->ds_thr_lin = 0.0f;
     o->gate_thresh = safeNvsFloat(p.gate_t, o->gate_thresh, -80.0f, -20.0f);
     o->gate_atk_coeff = safeNvsFloat(p.gate_a, o->gate_atk_coeff, 0.0f, 1.0f);
     o->gate_rel_coeff = safeNvsFloat(p.gate_rel, o->gate_rel_coeff, 0.0f, 1.0f);
@@ -740,7 +798,7 @@ int presetMap() {
   NvsLock nvsLock;
   int m = 0;
   if (!preStore.begin("dlms_pre", true)) return 0;
-  for (int n = 1; n <= 4; n++) { char key[4]; snprintf(key, sizeof(key), "p%d", n); { size_t l = preStore.getBytesLength(key); if (l == sizeof(PresetBlob) || l == PRESET_LEGACY_SIZE) m |= (1 << (n - 1)); } }
+  for (int n = 1; n <= 4; n++) { char key[4]; snprintf(key, sizeof(key), "p%d", n); { size_t l = preStore.getBytesLength(key); if (presetSizeOk(l)) m |= (1 << (n - 1)); } }
   preStore.end();
   return m;
 }
@@ -750,11 +808,11 @@ int presetLoadSlot(int n) {
   if (n < 1 || n > 4) return 0;
   NvsLock nvsLock;
   static PresetBlob b;
-  memset(&b, 0, sizeof(b));   // blob lama: jenis band tetap 0 (peaking)
+  presetBlobDefaults(b);   // blob lama: jenis band 0 (peaking), de-esser mati
   if (!preStore.begin("dlms_pre", true)) return 0;
   char key[4]; snprintf(key, sizeof(key), "p%d", n);
   size_t have = preStore.getBytesLength(key);
-  size_t got = (have == sizeof(b) || have == PRESET_LEGACY_SIZE) ? preStore.getBytes(key, &b, have) : 0;
+  size_t got = presetSizeOk(have) ? preStore.getBytes(key, &b, have) : 0;
   preStore.end();
   if (got == 0 || got != have || b.magic != PRESET_MAGIC) return 0;
   {
@@ -778,7 +836,7 @@ void presetPeekSend(int n) {
     if (preStore.begin("dlms_pre", true)) {
       char key[4]; snprintf(key, sizeof(key), "p%d", n);
       have = preStore.getBytesLength(key);
-      got = (have == sizeof(b) || have == PRESET_LEGACY_SIZE) ? preStore.getBytes(key, &b, have) : 0;
+      got = presetSizeOk(have) ? preStore.getBytes(key, &b, have) : 0;
       preStore.end();
     }
   }
@@ -822,6 +880,7 @@ void notifyCurrentState() {
     notifyStatePacket(group,"GF",o->gain_db); notifyStatePacket(group,"DY",o->delay_ms);
     notifyStatePacket(group,"LM",o->limiter_on); notifyStatePacket(group,"LT",o->limiter_thresh);
     notifyStatePacket(group,"CO",o->comp_on); notifyStatePacket(group,"CT",o->comp_thresh); notifyStatePacket(group,"CR",o->comp_ratio);
+    notifyStatePacket(group,"DSO",o->ds_on); notifyStatePacket(group,"DSF",o->ds_freq); notifyStatePacket(group,"DST",o->ds_thresh); notifyStatePacket(group,"DSA",o->ds_amt);
     // Convert stored coefficients back to approximate milliseconds for UI display.
     float atk = o->comp_attack_coeff > 0.0f && o->comp_attack_coeff < 1.0f ? -1.0f/(logf(o->comp_attack_coeff)*48.0f) : 10.0f;
     float rel = o->comp_release_coeff > 0.0f && o->comp_release_coeff < 1.0f ? -1.0f/(logf(o->comp_release_coeff)*48.0f) : 200.0f;
@@ -882,7 +941,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-37;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-38;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -987,6 +1046,10 @@ class MyCallbacks: public BLECharacteristicCallbacks {
       else if (p == "GATE_THRESH") out->gate_thresh = val;
       else if (p == "GATE_ATK") out->gate_atk_coeff = expf(-1.0f / (val * 48.0f));
       else if (p == "GATE_REL") out->gate_rel_coeff = expf(-1.0f / (val * 48.0f));
+      else if (p == "DS_ON") out->ds_on = (val > 0);
+      else if (p == "DS_FREQ") { out->ds_freq = constrain(val, 2000.0f, 12000.0f); calcDeEss(out); }
+      else if (p == "DS_THRESH") out->ds_thresh = constrain(val, -60.0f, -5.0f);
+      else if (p == "DS_AMT") out->ds_amt = constrain(val, 0.0f, 18.0f);
       else if (p == "COMP_ON") out->comp_on = (val > 0);
       else if (p == "COMP_THRESH") out->comp_thresh = val;
       else if (p == "COMP_RATIO") out->comp_ratio = val;
@@ -1516,6 +1579,7 @@ void setup() {
   for(int i=1; i<=4; i++) {
     OutputChannel *out = (i==1)?&out1:(i==2)?&out2:(i==3)?&out3:&out4;
     out->delay_ms = 0.0f; out->hpf_slope = 24; out->lpf_slope = 24; out->comp_on = false; out->comp_thresh = -20.0f; out->comp_ratio = 4.0f;
+    out->ds_on = false; out->ds_freq = 6500.0f; out->ds_thresh = -28.0f; out->ds_amt = 8.0f; out->ds_env = 0.0f; out->ds_gr = 0.0f; out->ds_thr_lin = 0.0f; out->ds_thr_cached = 0.0f; memset(out->ds_st, 0, sizeof(out->ds_st)); calcDeEss(out);
     out->gain_db = 0.0f; out->gain_linear = 1.0f; out->limiter_thresh = 0.0f; out->limiter_linear = 1.0f;
     out->gate_on = false; out->gate_thresh = -60.0f; out->gate_atk_coeff = expf(-1.0f / (5.0f * 48.0f)); out->gate_rel_coeff = expf(-1.0f / (150.0f * 48.0f)); out->gate_gain = 1.0f; out->gate_open = true; out->gate_level = 0.0f; out->gate_thr_lin = 0.0f; out->gate_thr_cached = 0.0f;
     out->comp_attack_coeff = expf(-1.0f / (10.0 * 48.0f)); out->comp_release_coeff = expf(-1.0f / (200.0 * 48.0f));
@@ -1550,8 +1614,8 @@ void setup() {
   const BaseType_t okAn = xTaskCreatePinnedToCore(analysisTask, "Analysis", 6144, NULL, 1, &g_anTask, 0);
   Serial.printf("[TASK] audio=%d ble=%d tombol=%d analisis=%d  RAM internal bebas=%u\n", (int)okAudio, (int)okBle, (int)okBtn, (int)okAn,
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-  Serial.println("🚀 Firmware FINAL-37 siap.");
-  Serial.println("🔧 BUILD: FINAL-37 (audio di IRAM)");
+  Serial.println("🚀 Firmware FINAL-38 siap.");
+  Serial.println("🔧 BUILD: FINAL-38 (audio di IRAM)");
 }
 
 void loop() {
