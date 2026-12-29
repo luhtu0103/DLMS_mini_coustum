@@ -1,4 +1,4 @@
-# DLMS Mini — Tombol Fisik + LED (Firmware FINAL-23)
+# DLMS Mini — Tombol Fisik + LED (Firmware FINAL-37)
 
 ## Daftar tombol & pin
 
@@ -27,7 +27,7 @@ Batas master volume: 0 dB (maks) sampai −60 dB.
 - **Bypass aktif (dari aplikasi):** keempat LED menyala terus.
 - **Slot preset kosong:** LED slot itu kedip 3x cepat.
 
-## LED sinyal per OUT (4 buah, firmware FINAL-20)
+## LED sinyal per OUT (4 buah)
 
 | LED | GPIO | Arti |
 |---|---|---|
@@ -37,7 +37,7 @@ Batas master volume: 0 dB (maks) sampai −60 dB.
 | SINYAL OUT4 | 46 | sama |
 
 - Wiring sama dengan LED preset: `GPIO ──[330 Ω]──►|── GND` (kaki panjang LED ke resistor).
-- Kecerahan memakai PWM: redup di sekitar −30 dBFS, terang penuh di sekitar −6 dBFS, naik langsung dan turun halus sehingga terlihat berdenyut mengikuti ketukan.
+- Kecerahan memakai PWM dan peka sejak sinyal kecil; naik langsung dan turun halus sehingga terlihat berdenyut mengikuti ketukan.
 - Clip = puncak lebih dari sekitar −1 dBFS; LED menyala penuh dan ditahan 0,4 detik setelah clip terakhir.
 - GPIO 46 adalah pin strapping, tetapi LED ke GND (via 330 Ω) sesuai kondisi bawaan sehingga aman. Jika ESP32 gagal boot setelah LED ini dipasang, lepas dulu LED di GPIO 46.
 - Mute OUT (dari aplikasi) atau mute semua (tombol POWER) membuat LED mati.
@@ -48,7 +48,7 @@ Batas master volume: 0 dB (maks) sampai −60 dB.
 GPIO ESP32 ──── tombol ──── GND
 ```
 
-- Satu kaki tombol ke GPIO, kaki satunya ke GND. Tidak perlu resistor (pakai pull-up internal ESP32).
+- Satu kaki tombol ke GPIO, kaki satunya ke GND. Tidak perlu resistor (pull-up internal ESP32).
 - Papan tombol TV: kabel GND bersama papan → GND ESP32. Tiap jalur tombol → GPIO sesuai tabel.
 - Hanya 3,3 V. Jangan sambung ke 5 V.
 
@@ -67,15 +67,18 @@ Mode continuity (bunyi). Satu probe di GND papan, probe lain ke jalur tiap tombo
 
 ## Cara pakai
 
-1. Flash firmware FINAL-23 (file gabungan; tabel partisi ikut berubah) dan tempel script.js terbaru, build APK.
+1. Flash firmware FINAL-37 (file gabungan; tabel partisi ikut berubah) dan tempel `script.js` terbaru, build APK.
 2. Di aplikasi: atur suara, tekan **SAVE** lalu **P1–P4**. ESP32 menyimpan keadaan yang sedang dipakainya ke slot itu. Tunggu toast sukses.
    Tekan P1–P4 sekali di aplikasi: toast "Slot di ESP32: P1✓ P2✓ P3✓ P4✓" menunjukkan slot mana yang benar-benar ada di ESP32. Slot ✗ = simpan ulang.
-3. Tombol fisik P1–P4 memanggil preset itu tanpa HP. Setelah ganti preset, ESP32 mengingat preset terakhir dan memakainya saat dinyalakan lagi (selama pengaturan utama belum disimpan ulang dengan SIMPAN).
+3. Tombol fisik P1–P4 memanggil preset itu tanpa HP. ESP32 mengingat preset terakhir dan memakainya saat dinyalakan lagi (selama pengaturan utama belum disimpan ulang dengan SIMPAN).
 4. Aplikasi ikut menyesuaikan tampilan saat tombol ditekan (tombol P aktif, slider volume, lencana MUTE merah).
+5. Ganti preset (tombol fisik maupun aplikasi) disertai senyap sangat singkat (sekitar 0,1 detik) agar tidak ada klepet.
 
 ## Catatan
 
 - Mute dari tombol POWER **tidak disimpan**: setelah mati-nyala, suara normal lagi.
-- Nama preset tetap hanya di aplikasi (tidak ada layar di perangkat).
-- Perubahan volume dari tombol tidak masuk NVS. Menyimpan hanya lewat aplikasi (tombol SIMPAN atau SAVE preset). Tombol fisik bypass dan simpan sudah dihapus (GPIO 21 dan 39 kosong).
-- Preset disimpan di partisi NVS khusus (`nvs_pre`, 64 KB), terpisah dari pengaturan utama. Simpan ke P1 lagi menimpa isi P1 lama; P2–P4 tidak berubah. Cadangan: tombol EKSPOR CADANGAN di halaman SYSTEM.
+- Nama preset hanya ada di aplikasi (tidak ada layar di perangkat).
+- Perubahan volume dari tombol tidak masuk NVS dan menandai "belum disimpan" di aplikasi. Menyimpan hanya lewat aplikasi (SIMPAN atau SAVE preset). Tombol fisik bypass dan simpan sudah dihapus (GPIO 21 dan 39 kosong).
+- Master volume awal −40 dB bila ESP32 belum punya setelan tersimpan.
+- Preset disimpan di partisi NVS khusus (`nvs_pre`, 64 KB), terpisah dari pengaturan utama. Simpan ke P1 lagi menimpa isi P1 lama; P2–P4 tidak berubah. Cadangan: EKSPOR CADANGAN di halaman SYSTEM.
+- Halaman **BANDINGKAN P1–P4** di aplikasi membaca isi preset dari ESP32 tanpa mengubah suara.
