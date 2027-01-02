@@ -1,5 +1,5 @@
 /*
- * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-39
+ * DLMS Mini - ESP32-S3-N16R8 Firmware FINAL-40
  * 100% Synced with index.html Final V20
  * Fitur: Signal Gen, NVS Save/Load, Compressor, Delay, Global Bypass, FFT, BLE Stabil
  */
@@ -941,7 +941,7 @@ class MyCallbacks: public BLECharacteristicCallbacks {
     else if (cmd == "INFO") {
       if (val != 1) return;
       if (g_levelChar != nullptr) {
-        g_levelChar->setValue("INFO:FW=FINAL-39;SR=48000");
+        g_levelChar->setValue("INFO:FW=FINAL-40;SR=48000");
         g_levelChar->notify();
       }
     }
@@ -1454,11 +1454,12 @@ static void hwPresetPress(int n) {
   }
 }
 
+static float g_sigAvg[4] = {0, 0, 0, 0};
 void buttonTask(void *parameter) {
   for (int i = 0; i < B_COUNT; i++) pinMode(BTN_PIN[i], INPUT_PULLUP);
   for (int i = 0; i < 4; i++) { pinMode(LED_PIN[i], OUTPUT); digitalWrite(LED_PIN[i], LOW); }
   for (int i = 0; i < 4; i++) { ledcAttach(SIG_LED_PIN[i], 5000, 8); ledcWrite(SIG_LED_PIN[i], 0); }   // PWM: kecerahan mengikuti level musik
-  float sigEnv[4] = {0, 0, 0, 0}, sigAvg[4] = {0, 0, 0, 0};
+  float sigEnv[4] = {0, 0, 0, 0};
   bool stable[B_COUNT] = {false}, cand[B_COUNT] = {false};
   uint8_t cnt[B_COUNT] = {0};
   uint32_t pressedAt[B_COUNT] = {0}, lastRepeat[B_COUNT] = {0};
@@ -1501,16 +1502,16 @@ void buttonTask(void *parameter) {
         if (mu[i] || g_hwMute) { sigEnv[i] = 0; duty = 0; }
         else if ((int32_t)(g_clipUntil[i] - now) > 0) { sigEnv[i] = 1.0f; duty = 255; }
         else {
-          // Mode "ramai": terang = level sekarang dibanding rata-rata ~2 detik terakhir (ikut ketukan, apa pun volumenya).
-          if (sigAvg[i] < 1.0f) sigAvg[i] = (float)lv[i];
-          sigAvg[i] += 0.0025f * ((float)lv[i] - sigAvg[i]);
-          float t = 0.45f + ((float)lv[i] - sigAvg[i]) / 14.0f;   // sama dengan rata-rata = setengah terang; +/-7 dB = penuh / redup
+          // Mode "ramai": terang = level sekarang dibanding rata-rata ~2 detik terakhir
+          if (g_sigAvg[i] < 1.0f) g_sigAvg[i] = (float)lv[i];
+          g_sigAvg[i] += 0.0025f * ((float)lv[i] - g_sigAvg[i]);
+          float t = 0.45f + ((float)lv[i] - g_sigAvg[i]) / 14.0f;
           t = t < 0 ? 0 : (t > 1 ? 1 : t);
-          float gate = ((float)lv[i] - 12.0f) / 10.0f;            // di bawah -48 dBFS gelap, penuh mulai -38 dBFS (noise tidak berkedip)
+          float gate = ((float)lv[i] - 12.0f) / 10.0f;   // di bawah -48 dBFS gelap
           gate = gate < 0 ? 0 : (gate > 1 ? 1 : gate);
           t *= gate;
-          if (t > sigEnv[i]) sigEnv[i] = t; else sigEnv[i] = sigEnv[i] * 0.90f + t * 0.10f;   // naik langsung, turun cepat (~0,05 dtk)
-          duty = (sigEnv[i] > 0.02f) ? (uint32_t)(255.0f * powf(sigEnv[i], 0.85f)) : 0;
+          if (t > sigEnv[i]) sigEnv[i] = t; else sigEnv[i] = sigEnv[i] * 0.90f + t * 0.10f;
+          duty = (sigEnv[i] > 0.02f) ? (uint32_t)(255.0f * sigEnv[i] * (2.0f - sigEnv[i])) : 0;
         }
         ledcWrite(SIG_LED_PIN[i], duty);
       }
@@ -1620,8 +1621,8 @@ void setup() {
   const BaseType_t okAn = xTaskCreatePinnedToCore(analysisTask, "Analysis", 6144, NULL, 1, &g_anTask, 0);
   Serial.printf("[TASK] audio=%d ble=%d tombol=%d analisis=%d  RAM internal bebas=%u\n", (int)okAudio, (int)okBle, (int)okBtn, (int)okAn,
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-  Serial.println("🚀 Firmware FINAL-39 siap.");
-  Serial.println("🔧 BUILD: FINAL-39 (audio di IRAM)");
+  Serial.println("🚀 Firmware FINAL-40 siap.");
+  Serial.println("🔧 BUILD: FINAL-40 (audio di IRAM)");
 }
 
 void loop() {
